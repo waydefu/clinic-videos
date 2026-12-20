@@ -81,6 +81,47 @@
 | Remotion | 自訂授權，非 OSI 開源（超過 3 人的公司要買授權） | React 產生影片 | 授權與技術棧都不合，略過 |
 | WhisperX、stable-ts | BSD-2／MIT | 逐字時間對齊 | 前者要 PyTorch，後者已封存，略過 |
 
+## 10. 代理聽不到聲音：怎麼找剪點（2026-12-21）
+
+- **問題**：剪輯代理只讀得到文字和圖片，聽不到聲音。第一次實際剪片時，靠音量曲線和聲紋圖找一段笑聲，連錯三次：一次剪到只有背景音樂的空檔，一次剪到正在說的話，一次下刀太晚，笑聲開頭留在片裡。音量只分得出大小聲，分不出說話、笑聲和音樂；聲紋圖看得出形狀，認不出字。也沒辦法判斷一句話疊在音樂上是否聽得清楚。
+- **目前可用的做法**：出一段「畫面上印原片時間」的短片給人聽，由人標出起訖秒數，代理再在那附近找最安靜的地方下刀。可靠，但每次修改都要人聽一次。
+- **要補的能力**：本機語音辨識，拿到每個字的時間；最好也能標出笑聲、背景音樂這類聲音事件。真實素材含病患聲音，不用雲端語音服務。
+- **資源**：在手機上，一次只跑一支 ffmpeg（抽縮圖也算），編碼加 `-threads 4` 並調小 x264 預讀；預覽先出 1080×1920，定稿才出 2K。曾經同時跑 2K 編碼、另一支解碼和背景測試，記憶體耗盡，整個終端環境被系統結束。
+
+### 候選工具（2026-12-21 查 GitHub、PyPI、Hugging Face）
+
+| 類別 | 工具 | 授權 | 下載量／需求 | 備註 |
+| --- | --- | --- | --- | --- |
+| 語音辨識 | [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)，經 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 執行 | 程式 MIT／Apache-2.0；模型 [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)（可使用、修改、分享，須註明出處） | int8 模型 165 MB，不需 PyTorch | 中文較強；會標出笑聲、背景音樂、咳嗽等事件。**首選，尚未安裝** |
+| 語音辨識 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) | MIT | small 模型 486 MB＋套件約 60 MB | 通用、每字時間；ffmpeg-skill 的字幕功能用它 |
+| 語音辨識 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 模型另載 | C++，ARM 上快，不需 Python |
+| 語音辨識 | [whisperX](https://github.com/m-bain/whisperX) | BSD-2 | 需 PyTorch | 時間對齊最準，手機上太重 |
+| 人聲處理 | [demucs](https://github.com/adefossez/demucs) | MIT | 需 PyTorch | 人聲與音樂分離；可救被音樂蓋住的句子，但慢 |
+| 剪片技能 | [ffmpeg-skill](https://github.com/kajisho5/ffmpeg-skill) | MIT | npm 套件約 4 MB | 41 個本機工具：去空白與語氣詞、逐字動畫字幕、交付檢查。官方安裝會寫入 `~/.claude/skills/`，本機改放別處直接呼叫 |
+| 剪片技能 | [agent-video-toolkit](https://github.com/digitalsamba/agent-video-toolkit) | MIT | — | 剪片、動畫、字幕工具合集 |
+| 剪片技能 | [hyperframes](https://github.com/heygen-com/hyperframes) | Apache-2.0 | 需無頭瀏覽器 | 網頁技術做動態圖文；手機上偏重 |
+| 代理剪輯器 | [video-use](https://github.com/browser-use/video-use) | MIT | 需 ElevenLabs 金鑰 | 照逐字稿剪、會標笑聲；**聲音要上傳雲端，不用** |
+| 代理剪輯器 | [OpenChatCut](https://github.com/0xsline/OpenChatCut) | AGPL-3.0 | 桌面介面 | 多軌時間軸，AI 與人共用工具；手機上不實際 |
+| 代理剪輯器 | [MakeMyClip editor](https://github.com/MakeMyClip/editor) | MIT | MCP | 會剪空白與重複句；很新，觀望 |
+| 代理剪輯器 | [OpenCut](https://github.com/OpenCut-app/OpenCut) | MIT | 網頁 | 給 AI 的介面還在規劃 |
+| 代理剪輯器 | [kinocut](https://github.com/KyaniteLabs/kinocut) | Apache-2.0 | MCP | 動畫依賴 Remotion（非 OSI 開源） |
+
+### 別的代理怎麼做（2026-12-21，請 GPT 代理調查後逐項核對）
+
+- **共同做法**：都靠逐字稿，不靠聽。先轉出每個字的時間碼，代理照逐字稿提剪輯建議，人看預覽核准，再輸出並複查。例：[chatgpt-video-editing-skills](https://github.com/Jaycheng1103/chatgpt-video-editing-skills)（MIT，繁中，給 Codex／ChatGPT 用）與 video-use，兩者都用 ElevenLabs 雲端轉寫，前者每次上傳前要使用者明確同意。
+- **本專案不能照搬雲端轉寫**：病患聲音不出裝置。另外要記得，代理讀到的逐字稿和影格本身也會送進雲端模型的對話，所以逐字稿只拿來定位剪點，不貼進 issue、PR 或倉庫。
+- **GPT 補充、已核對存在的工具**：
+
+| 用途 | 工具 | 授權 | 大小 | 限制 |
+| --- | --- | --- | --- | --- |
+| 笑聲／非語音聲音 | sherpa-onnx 音訊標記：[zipformer-small](https://k2-fsa.github.io/sherpa/onnx/audio-tagging/pretrained_models.html)（壓縮檔 111 MB）、ced-tiny（28 MB） | 程式 Apache-2.0；權重授權未核實 | 見左 | 每個時間窗給一個分數，不給精確起訖；只當初篩，剪點仍要人確認 |
+| 可懂度 | [pystoi](https://github.com/mpariente/pystoi) | MIT | 無模型 | 需要一條乾淨人聲當參考；分數不能取代人耳 |
+| 人聲與音樂分離 | sherpa-onnx 的 Spleeter 兩軌版 | Spleeter 程式 MIT；轉換後權重未核實 | 35–48 MB | 原本針對歌曲，不保證能救回訪談 |
+| 開場壓低配樂 | FFmpeg `sidechaincompress` | 隨 FFmpeg | 無模型 | 要有分開的人聲與音樂軌；混好的成片拆不開 |
+| 逐字動畫字幕 | ASS 字幕的 `\k`、`\kf`、`\t` 標籤，經 libass 燒入 | ISC | 無模型 | 動畫照時間碼走，時間錯就跟著錯 |
+
+- **GPT 的建議順序**：SenseVoice 轉逐字時間碼 → 音訊標記把疑似笑聲列成「待聽區間」，不自動剪 → 開場句出原版與壓低配樂版，請沒看過字幕的人用手機喇叭聽，複述第一句。代理負責定位、出片、列疑點，聽感由人確認。
+
 ## 參考來源（2026-12-21 讀取）
 
 - FFmpeg 濾鏡文件（trim、concat、loudnorm、ebur128、silencedetect、blackdetect、tonemap、fps）：https://ffmpeg.org/ffmpeg-filters.html
