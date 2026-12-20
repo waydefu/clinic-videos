@@ -15,6 +15,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import re
 import shlex
 import subprocess as sp
@@ -96,6 +97,7 @@ def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
         vfr = (jitter > frame / 4) if jitter is not None else (bool(avg_rate) and abs(float(r_rate - avg_rate)) > 0.01)
         dovi = any("DOVI" in sd.get("side_data_type", "") for sd in v.get("side_data_list", []))
         info["video"] = {"codec": v.get("codec_name"), "width": w, "height": h, "rotation": rot,
+                         "duration": round(float(v.get("duration") or info["duration"]), 3),
                          "pix_fmt": pix, "r_frame_rate": str(r_rate), "avg_frame_rate": str(avg_rate),
                          "vfr": vfr, "color_transfer": transfer, "color_primaries": v.get("color_primaries"),
                          "hdr": transfer in HDR_TRANSFERS or dovi, "dolby_vision": dovi, "ten_bit": bool(re.search(r"1[02](le|be)?$", pix))}
@@ -180,12 +182,20 @@ def parse_time(s: str) -> float:
     return h * 3600 + mnt * 60 + float(c)
 
 
+def to_frame(t: float) -> int:
+    """Nearest frame, halves rounded up (Python's round() sends 0.5 to the even neighbour)."""
+    return math.floor(t * FPS + 0.5 + 1e-9)
+
+
 def load_edit(csv_path: Path) -> list[dict]:
     """Paper edit: columns source,in,out,subtitle (note is optional). Paths are relative to the CSV."""
     if not csv_path.is_file():
         raise ReelError(f"edit list not found: {csv_path}")
-    with csv_path.open(newline="", encoding="utf-8-sig") as f:
-        rows = list(csv.DictReader(f))
+    try:
+        with csv_path.open(newline="", encoding="utf-8-sig") as f:
+            rows = list(csv.DictReader(f))
+    except UnicodeDecodeError as e:
+        raise ReelError(f"{csv_path}: not UTF-8 text (byte {e.start}); save it as \"CSV UTF-8\"") from e
     if not rows:
         raise ReelError(f"{csv_path}: no rows")
     missing = {"source", "in", "out"} - set(rows[0])
@@ -193,6 +203,9 @@ def load_edit(csv_path: Path) -> list[dict]:
         raise ReelError(f"{csv_path}: missing column(s) {', '.join(sorted(missing))}")
     segs, infos = [], {}
     for n, r in enumerate(rows, start=2):  # line 1 is the header
+        empty = [k for k in ("source", "in", "out") if not (r.get(k) or "").strip()]
+        if empty:
+            raise ReelError(f"{csv_path}:{n}: no value for {', '.join(empty)}")
         src = (csv_path.parent / r["source"].strip()).resolve()
         if src not in infos:
             info = probe(src)
@@ -201,13 +214,16 @@ def load_edit(csv_path: Path) -> list[dict]:
                                 f"({'; '.join(info['needs_normalize'])}): run `reel normalize` first")
             infos[src] = info
         t_in, t_out = parse_time(r["in"]), parse_time(r["out"])
-        frames = round((t_out - t_in) * FPS)
+        # round each end to a frame on its own, half up: the error stays under 1/60 s at either end
+        first = to_frame(t_in)
+        frames = to_frame(t_out) - first
         if frames <= 0:
             raise ReelError(f"{csv_path}:{n}: out ({r['out']}) must be after in ({r['in']})")
-        if t_out > infos[src]["duration"] + 1 / FPS:
-            raise ReelError(f"{csv_path}:{n}: out {t_out:.3f}s is past the end of {src.name} "
-                            f"({infos[src]['duration']:.3f}s)")
-        start = round(t_in * FPS) / FPS
+        vdur = (infos[src]["video"] or {}).get("duration", infos[src]["duration"])
+        if t_out > vdur + 1 / FPS:  # the picture's end, not the file's: a longer audio track would freeze it
+            raise ReelError(f"{csv_path}:{n}: out {t_out:.3f}s is past the end of the picture in {src.name} "
+                            f"({vdur:.3f}s)")
+        start = first / FPS
         segs.append({"line": n, "source": src, "in": start, "frames": frames,
                      "subtitle": (r.get("subtitle") or "").strip()})
     return segs
@@ -272,9 +288,14 @@ def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float
     if loudnorm:
         m = measure_loudness(segs)
         loud = {k: m[k] for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
-        # loudnorm treats a measured value of exactly 0 as "not given" and then silently runs in dynamic
-        # mode (seen with measured_LRA=0.00 on a steady tone), so never pass a literal zero
-        nz = {k: (v if float(v) != 0 else "0.01") for k, v in m.items() if k.startswith("input_")}
+        if not math.isfinite(float(m["input_i"])):
+            raise ReelError("--loudnorm: the cut is silent (measured loudness "
+                            f"{m['input_i']} LUFS), there is nothing to normalise")
+        # loudnorm treats a measured value equal to its default as "not given" and then silently runs in
+        # dynamic mode (seen with measured_LRA=0.00 on a steady tone; the threshold's default is -70),
+        # so never pass a default back
+        nz = {k: ("0.01" if float(v) == 0 else "-69.99" if k == "input_thresh" and float(v) == -70 else v)
+              for k, v in m.items() if k.startswith("input_")}
         graph += (f";[aout]loudnorm=I={LOUD_I}:TP={LOUD_TP - 0.5}:LRA=11:measured_I={nz['input_i']}:"
                   f"measured_TP={nz['input_tp']}:measured_LRA={nz['input_lra']}:"
                   f"measured_thresh={nz['input_thresh']}:offset={m['target_offset']}:linear=true:print_format=json,"
@@ -363,7 +384,9 @@ def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, silen
     size = size or (tuple(meta["size"]) if meta and "size" in meta else (W, H))
     j = ffprobe(path)
     info = describe(j, str(path))
-    v = next(s for s in j["streams"] if s["codec_type"] == "video")
+    v = next((s for s in j["streams"] if s["codec_type"] == "video"), None)
+    if v is None:
+        raise ReelError(f"{path}: no video stream")
     a = next((s for s in j["streams"] if s["codec_type"] == "audio"), None)
     spec = {"size": (v["width"], v["height"]) == tuple(size), "fps": rate(v.get("r_frame_rate")) == FPS,
             "codec": v.get("codec_name") == "h264", "pix_fmt": v.get("pix_fmt") == "yuv420p",
