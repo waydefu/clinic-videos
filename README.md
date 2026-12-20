@@ -24,7 +24,7 @@ bash scripts/check-repo.sh && bash tests/check-repo.test.sh
 ## 授權
 
 - 程式碼（`content/` 以外的檔案）：[MIT](LICENSE)。
-- `content/` 內的腳本、字幕與媒體：[CC BY 4.0](content/LICENSE)，註明出處即可使用、改編、商用。註明方式例如：「clinic-videos（waydefu），CC BY 4.0」。
+- `content/` 內的腳本、字幕與媒體：[CC BY 4.0](content/LICENSE)，註明出處即可使用、改編、商用；有修改要寫明。署名例如：「clinic-videos（waydefu），CC BY 4.0（https://creativecommons.org/licenses/by/4.0/），已修改」。
 - 第三方素材（音樂、字型、圖片）依各自的授權，放進來時寫明來源。
 - 影片裡不得出現真實病患的影像、聲音或可識別資料。
 
