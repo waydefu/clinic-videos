@@ -97,7 +97,7 @@ def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
         vfr = (jitter > frame / 4) if jitter is not None else (bool(avg_rate) and abs(float(r_rate - avg_rate)) > 0.01)
         dovi = any("DOVI" in sd.get("side_data_type", "") for sd in v.get("side_data_list", []))
         info["video"] = {"codec": v.get("codec_name"), "width": w, "height": h, "rotation": rot,
-                         "duration": round(float(v.get("duration") or info["duration"]), 3),
+                         "duration": round(stream_duration(v) or info["duration"], 3),
                          "pix_fmt": pix, "r_frame_rate": str(r_rate), "avg_frame_rate": str(avg_rate),
                          "vfr": vfr, "color_transfer": transfer, "color_primaries": v.get("color_primaries"),
                          "hdr": transfer in HDR_TRANSFERS or dovi, "dolby_vision": dovi, "ten_bit": bool(re.search(r"1[02](le|be)?$", pix))}
@@ -122,6 +122,15 @@ def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
         reasons.append("no audio stream")
     info["needs_normalize"] = reasons
     return info
+
+
+def stream_duration(s: dict) -> float | None:
+    """A stream's own length: `duration` (MP4/MOV), else the Matroska tag DURATION=HH:MM:SS.nnnnnnnnn."""
+    if s.get("duration") not in (None, "N/A"):
+        return float(s["duration"])
+    tag = next((v for k, v in s.get("tags", {}).items() if k.upper().startswith("DURATION")), None)
+    m = re.fullmatch(r"(\d+):(\d+):(\d+(?:\.\d+)?)", tag or "")
+    return int(m[1]) * 3600 + int(m[2]) * 60 + float(m[3]) if m else None
 
 
 def probe(path: Path) -> dict:
