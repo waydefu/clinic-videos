@@ -10,7 +10,7 @@
 | --- | --- |
 | `scripts/` | 工具腳本；`scripts/check-repo.sh` 是倉庫檢查 |
 | `tests/` | 測試 |
-| `content/` | 影片腳本、分鏡、字幕（尚未建立） |
+| `content/` | 影片腳本、分鏡、字幕（目前只有授權檔） |
 | `output/` | 產出的影片，不進 git |
 
 ## 檢查
@@ -24,7 +24,8 @@ bash scripts/check-repo.sh && bash tests/check-repo.test.sh
 ## 授權
 
 - 程式碼（`content/` 以外的檔案）：[MIT](LICENSE)。
-- `content/` 內的腳本、字幕與媒體：授權尚未決定，決定前保留所有權利（All rights reserved）。
+- `content/` 內的腳本、字幕與媒體：[CC BY 4.0](content/LICENSE)，註明出處即可使用、改編、商用。註明方式例如：「clinic-videos（waydefu），CC BY 4.0」。
+- 第三方素材（音樂、字型、圖片）依各自的授權，放進來時寫明來源。
 - 影片裡不得出現真實病患的影像、聲音或可識別資料。
 
 ## 回報問題

@@ -9,7 +9,7 @@ cd "$root"
 fail=0
 err() { echo "FAIL: $*" >&2; fail=1; }
 
-for f in README.md LICENSE AGENTS.md SECURITY.md CONTRIBUTING.md docs/INDEX.md; do
+for f in README.md LICENSE content/LICENSE AGENTS.md SECURITY.md CONTRIBUTING.md docs/INDEX.md; do
   [ -f "$f" ] || err "missing required file $f"
 done
 
