@@ -44,4 +44,8 @@ make_copy missing
 git -C "$tmp/missing" rm -qf LICENSE
 expect fail "missing LICENSE is rejected" "$tmp/missing"
 
+make_copy missingcontent
+git -C "$tmp/missingcontent" rm -qf content/LICENSE
+expect fail "missing content/LICENSE is rejected" "$tmp/missingcontent"
+
 exit "$failures"
