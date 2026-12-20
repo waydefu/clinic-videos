@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 私下回報安全漏洞
+    url: https://github.com/waydefu/clinic-videos/security/advisories/new
+    about: 漏洞細節請走這裡，不要開公開 issue。

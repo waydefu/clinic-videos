@@ -1,0 +1,37 @@
+name: 待辦或功能
+description: 一件做得完、驗得出來的工作
+labels: ["type:task"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        標題寫做完後會看到的結果，不寫「改善」「優化」。
+        開單只是記錄，不代表同意動工。
+  - type: textarea
+    id: goal
+    attributes:
+      label: 目標與原因
+      description: 誰遇到什麼問題，做完後有什麼不同。
+    validations:
+      required: true
+  - type: textarea
+    id: scope
+    attributes:
+      label: 範圍
+      description: 會動到哪裡，以及這次不做什麼。
+    validations:
+      required: true
+  - type: textarea
+    id: acceptance
+    attributes:
+      label: 驗收條件
+      description: 每一條都要能回答「過」或「沒過」，並寫用什麼證明。
+      placeholder: |
+        - [ ]
+    validations:
+      required: true
+  - type: textarea
+    id: risk
+    attributes:
+      label: 依賴、風險與退回方式
+      description: 要先完成什麼、誰要先決定什麼；沒有就寫「無」。

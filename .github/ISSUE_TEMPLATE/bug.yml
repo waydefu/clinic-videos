@@ -1,0 +1,48 @@
+name: 錯誤回報
+description: 功能壞了，或結果和預期不同（不是安全漏洞）
+labels: ["type:bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        安全漏洞請照 SECURITY.md 回報，不要寫在這裡。
+        請先移除密碼、金鑰、Cookie、個資和私人路徑。
+  - type: input
+    id: version
+    attributes:
+      label: 版本與環境
+      description: 版本或 commit、作業系統、裝置。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 重現步驟
+      description: 從開啟程式寫起。重現不出來就寫「無法穩定重現」和發生次數。
+      placeholder: |
+        1.
+        2.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: 預期結果與實際結果
+    validations:
+      required: true
+  - type: dropdown
+    id: impact
+    attributes:
+      label: 影響程度
+      options:
+        - 資料遺失或完全不能用
+        - 主要功能壞掉，沒有替代做法
+        - 有替代做法
+        - 外觀或文字
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: 錯誤訊息或截圖（選填）
+      description: 貼上前先遮蔽敏感內容。

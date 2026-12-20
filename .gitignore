@@ -1,0 +1,21 @@
+# Rendered videos and intermediate renders
+output/
+renders/
+*.mp4
+*.mov
+*.mkv
+*.webm
+
+# Dependencies and caches
+node_modules/
+__pycache__/
+.venv/
+
+# Secrets and local settings
+.env
+.env.*
+!.env.example
+
+# OS files
+.DS_Store
+Thumbs.db
