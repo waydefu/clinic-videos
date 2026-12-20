@@ -1,3 +1,6 @@
+# Real case material (patient footage, edit lists, outputs) never enters git
+cases/
+
 # Rendered videos and intermediate renders
 output/
 renders/

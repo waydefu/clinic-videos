@@ -44,6 +44,12 @@ make_copy missing
 git -C "$tmp/missing" rm -qf LICENSE
 expect fail "missing LICENSE is rejected" "$tmp/missing"
 
+make_copy casefile
+mkdir -p "$tmp/casefile/cases/x"
+printf 'source,in,out\n' >"$tmp/casefile/cases/x/edit.csv"
+git -C "$tmp/casefile" add -f cases/x/edit.csv
+expect fail "tracked case material is rejected" "$tmp/casefile"
+
 make_copy missingcontent
 git -C "$tmp/missingcontent" rm -qf content/LICENSE
 expect fail "missing content/LICENSE is rejected" "$tmp/missingcontent"

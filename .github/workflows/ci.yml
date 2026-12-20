@@ -17,6 +17,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test
+      - name: Repository check
+        run: bash scripts/check-repo.sh && bash tests/check-repo.test.sh
+      - name: Install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+      - name: reel tests
         run: |
-          bash scripts/check-repo.sh && bash tests/check-repo.test.sh
+          ffmpeg -hide_banner -version | head -1
+          ffmpeg -hide_banner -filters | grep -E ' (zscale|tonemap|loudnorm|ebur128|silencedetect|blackdetect) ' | wc -l | grep -qx 6
+          python3 -m unittest tests/test_reel.py -v

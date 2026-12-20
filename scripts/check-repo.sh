@@ -24,9 +24,10 @@ while IFS= read -r f; do
   fi
 done <<<"$files"
 
-# Rendered media and secrets stay out of git.
+# Rendered media, real case material and secrets stay out of git.
 while IFS= read -r f; do
   [ -n "$f" ] || continue
+  case "$f" in cases/*) err "case material tracked: $f (cases/ is private, git ignores it)" ;; esac
   case "${f,,}" in
     *.mp4|*.mov|*.mkv|*.webm|*.avi|*.wav|*.mp3|*.m4a|*.aac|*.flac)
       err "media file tracked: $f (rendered output belongs in output/, which git ignores)" ;;
