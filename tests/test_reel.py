@@ -195,7 +195,8 @@ class Pipeline(unittest.TestCase):
         def at_default(segs):  # loudnorm reads measured_thresh=-70 as "not given"
             return {**real(segs), "input_thresh": "-70.00"}
         with mock.patch.object(reel, "measure_loudness", at_default):
-            meta = reel.cut(self.edit("thr.csv", ["work.mov,0.5,2.0,"]), self.tmp / "thr.mp4", loudnorm=True)
+            # 3 s or longer: loudnorm runs anything shorter in linear mode whatever it is given
+            meta = reel.cut(self.edit("thr.csv", ["work.mov,0.0,3.9,"]), self.tmp / "thr.mp4", loudnorm=True)
         self.assertEqual(meta["loudnorm"]["normalization_type"], "linear")
 
     def test_qc_without_video_is_an_input_error(self):
