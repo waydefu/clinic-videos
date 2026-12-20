@@ -92,7 +92,7 @@
 
 | 類別 | 工具 | 授權 | 下載量／需求 | 備註 |
 | --- | --- | --- | --- | --- |
-| 語音辨識 | [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)，經 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 執行 | 程式 MIT／Apache-2.0；模型 [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)（可使用、修改、分享，須註明出處） | int8 模型 165 MB，不需 PyTorch | 中文較強；會標出笑聲、背景音樂、咳嗽等事件。**首選，尚未安裝** |
+| 語音辨識 | [SenseVoice](https://github.com/FunAudioLLM/SenseVoice)，經 [sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx) 執行 | 程式 MIT／Apache-2.0；模型 [FunASR Model License](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)（可使用、修改、分享，須註明出處） | int8 模型 165 MB，不需 PyTorch | 中文較強；會標出笑聲、背景音樂、咳嗽等事件。**已採用**（見下方實測） |
 | 語音辨識 | [faster-whisper](https://github.com/SYSTRAN/faster-whisper) | MIT | small 模型 486 MB＋套件約 60 MB | 通用、每字時間；ffmpeg-skill 的字幕功能用它 |
 | 語音辨識 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp) | MIT | 模型另載 | C++，ARM 上快，不需 Python |
 | 語音辨識 | [whisperX](https://github.com/m-bain/whisperX) | BSD-2 | 需 PyTorch | 時間對齊最準，手機上太重 |
@@ -121,6 +121,15 @@
 | 逐字動畫字幕 | ASS 字幕的 `\k`、`\kf`、`\t` 標籤，經 libass 燒入 | ISC | 無模型 | 動畫照時間碼走，時間錯就跟著錯 |
 
 - **GPT 的建議順序**：SenseVoice 轉逐字時間碼 → 音訊標記把疑似笑聲列成「待聽區間」，不自動剪 → 開場句出原版與壓低配樂版，請沒看過字幕的人用手機喇叭聽，複述第一句。代理負責定位、出片、列疑點，聽感由人確認。
+
+### 實測：SenseVoice 找剪點（2026-12-21）
+
+- 安裝：`python3 -m venv ~/.local/share/asr-venv`，裝 `sherpa-onnx==2.0.4`、`numpy`、`soundfile`（只用預先編好的套件）；模型 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09`，下載後先比對 GitHub 發行頁的 SHA-256。在 PRoot 裡解壓要加 `--no-same-permissions --no-same-owner`。
+- 先用 ffmpeg 抽 16 kHz 單聲道 WAV，`num_threads=2`。幾段 3–10 秒的聲音辨識完，系統可用記憶體還有 5 GB 以上。
+- **整段辨識**：每個字有起點時間，誤差約 0.05 秒，比對 10 毫秒的音量曲線就能把剪點放在字和字之間的安靜處。
+- **事件標記沒用，文字有用**：整段的事件標籤一律是 `Speech`，不會標成笑聲。但用 0.6 秒的窗口、每 0.1 秒滑一次，笑聲會被轉成「好好好」「呵呵」這類字。哪幾個窗口出現這類字，笑聲就在那段時間。
+- **修改後再辨識一次成品**：確認剪接處沒有殘留的笑聲，句首沒有上一個字的尾巴，句尾沒有被切斷，口吃也拿掉了。字幕動畫的出字時間也照每個字的時間來排。
+- 實際抓到的錯誤有三個：①封面句的起點落在上一個字裡；②句尾切在最後兩個字中間；③口吃的半個字被聽成「跳針」。這三個都是只看音量曲線看不出來的。
 
 ## 參考來源（2026-12-21 讀取）
 
