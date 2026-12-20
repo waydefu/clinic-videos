@@ -25,9 +25,13 @@ from pathlib import Path
 
 FF = ["ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-y"]
 W, H, FPS = 1080, 1920, 30
+SAMPLES_PER_FRAME = 48000 // FPS
+SIZES = {"1080x1920": (1080, 1920), "1440x2560": (1440, 2560)}
 HDR_TRANSFERS = {"smpte2084", "arib-std-b67"}
 REC709 = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-pix_fmt", "yuv420p"]
+# Instagram API reel limits: 25 Mbps video, 128 kbps audio, closed GOP (x264 default)
+DELIVERY = ["-maxrate", "20M", "-bufsize", "40M"]
 LOUD_I, LOUD_TOL, LOUD_TP = -15.0, 0.5, -1.0
 EDGE_FADE = 0.008  # seconds of fade at every audio cut edge: removes clicks without eating consonants
 MAX_LINE_WIDTH = 14  # full-width characters per subtitle line at 68 px on 1080 px with side margins
@@ -61,7 +65,16 @@ def ffprobe(path: Path) -> dict:
                            str(path)]).stdout)
 
 
-def describe(j: dict, path: str = "") -> dict:
+def pts_jitter(path: Path) -> float | None:
+    """Spread of frame durations in seconds, from packet timestamps (the reliable VFR test)."""
+    out = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+               "-of", "csv=p=0", str(path)]).stdout
+    ts = sorted(float(x) for x in out.split() if x.replace(".", "", 1).lstrip("-").isdigit())
+    deltas = [b - a for a, b in zip(ts, ts[1:]) if b > a]
+    return (max(deltas) - min(deltas)) if len(deltas) > 1 else None
+
+
+def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
     """Summarise ffprobe JSON and list why the file is not yet a working file."""
     streams = j.get("streams", [])
     v = next((s for s in streams if s.get("codec_type") == "video"
@@ -79,19 +92,21 @@ def describe(j: dict, path: str = "") -> dict:
         r_rate, avg_rate = rate(v.get("r_frame_rate")), rate(v.get("avg_frame_rate"))
         transfer = v.get("color_transfer") or "unknown"
         pix = v.get("pix_fmt") or ""
-        vfr = bool(avg_rate) and abs(float(r_rate - avg_rate)) > 0.01
+        frame = 1 / float(avg_rate or r_rate or FPS)
+        vfr = (jitter > frame / 4) if jitter is not None else (bool(avg_rate) and abs(float(r_rate - avg_rate)) > 0.01)
+        dovi = any("DOVI" in sd.get("side_data_type", "") for sd in v.get("side_data_list", []))
         info["video"] = {"codec": v.get("codec_name"), "width": w, "height": h, "rotation": rot,
                          "pix_fmt": pix, "r_frame_rate": str(r_rate), "avg_frame_rate": str(avg_rate),
                          "vfr": vfr, "color_transfer": transfer, "color_primaries": v.get("color_primaries"),
-                         "hdr": transfer in HDR_TRANSFERS, "ten_bit": bool(re.search(r"1[02](le|be)?$", pix))}
+                         "hdr": transfer in HDR_TRANSFERS or dovi, "dolby_vision": dovi, "ten_bit": bool(re.search(r"1[02](le|be)?$", pix))}
         if vfr:
             reasons.append("variable frame rate")
         if (avg_rate or r_rate) != FPS:
             reasons.append(f"frame rate {float(avg_rate or r_rate):.3f} is not {FPS}")
         if rot:
             reasons.append(f"rotation {rot}")
-        if transfer in HDR_TRANSFERS:
-            reasons.append(f"HDR ({transfer})")
+        if transfer in HDR_TRANSFERS or dovi:
+            reasons.append(f"HDR ({transfer}{', Dolby Vision' if dovi else ''})")
         if pix not in ("yuv420p", "yuvj420p"):
             reasons.append(f"pixel format {pix}")
     else:
@@ -108,7 +123,9 @@ def describe(j: dict, path: str = "") -> dict:
 
 
 def probe(path: Path) -> dict:
-    return describe(ffprobe(path), str(path))
+    j = ffprobe(path)
+    has_v = any(s.get("codec_type") == "video" for s in j.get("streams", []))
+    return describe(j, str(path), pts_jitter(path) if has_v else None)
 
 
 # ---------------------------------------------------------------- normalize
@@ -126,7 +143,8 @@ def normalize(src: Path, out: Path, crf: int = 16) -> dict:
         raise ReelError(f"{src}: no video stream")
     vf = [f"fps={FPS}"]
     if info["video"]["hdr"]:
-        vf.insert(0, tonemap_chain(info["video"]["color_transfer"]))
+        tin = info["video"]["color_transfer"]
+        vf.insert(0, tonemap_chain(tin if tin in HDR_TRANSFERS else "arib-std-b67"))
     else:
         vf.append("format=yuv420p")
     if out.suffix.lower() not in (".mov", ".mkv"):
@@ -197,22 +215,24 @@ def load_edit(csv_path: Path) -> list[dict]:
 
 # ---------------------------------------------------------------- cut
 
-def framing(zoom: float, dx: float, dy: float) -> str:
-    """One fixed framing for every segment: cover 1080x1920, zoom, crop around centre + offset."""
-    sw, sh = round(W * zoom), round(H * zoom)
+def framing(zoom: float, dx: float, dy: float, size: tuple[int, int] = (W, H)) -> str:
+    """One fixed framing for every segment: cover the output size, zoom, crop around centre + offset."""
+    w, h = size
+    sw, sh = round(w * zoom), round(h * zoom)
     return (f"scale={sw}:{sh}:force_original_aspect_ratio=increase,"
-            f"crop={W}:{H}:(iw-{W})/2+({dx})*iw:(ih-{H})/2+({dy})*ih,setsar=1")
+            f"crop={w}:{h}:(iw-{w})/2+({dx})*iw:(ih-{h})/2+({dy})*ih,setsar=1")
 
 
-def segment_graph(segs: list[dict], zoom: float, dx: float, dy: float, with_video: bool = True) -> str:
+def segment_graph(segs: list[dict], zoom: float, dx: float, dy: float, with_video: bool = True,
+                  size: tuple[int, int] = (W, H)) -> str:
     parts, labels = [], ""
     for i, s in enumerate(segs):
         d = s["frames"] / FPS
         if with_video:
             parts.append(f"[{i}:v:0]trim=end_frame={s['frames']},setpts=PTS-STARTPTS,"
-                         f"{framing(zoom, dx, dy)},format=yuv420p[v{i}]")
+                         f"{framing(zoom, dx, dy, size)},format=yuv420p[v{i}]")
         parts.append(f"[{i}:a:0]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,"
-                     f"atrim=0:{d:.6f},asetpts=PTS-STARTPTS,afade=t=in:d={EDGE_FADE},"
+                     f"atrim=end_sample={s['frames'] * SAMPLES_PER_FRAME},asetpts=PTS-STARTPTS,afade=t=in:d={EDGE_FADE},"
                      f"afade=t=out:st={max(d - EDGE_FADE, 0):.6f}:d={EDGE_FADE}[a{i}]")
         labels += f"[v{i}][a{i}]" if with_video else f"[a{i}]"
     v = 1 if with_video else 0
@@ -245,24 +265,30 @@ def fmt_srt_time(t: float) -> str:
 
 
 def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float = 0.0,
-        loudnorm: bool = False, crf: int = 18) -> dict:
+        loudnorm: bool = False, crf: int = 18, size: tuple[int, int] = (W, H)) -> dict:
     segs = load_edit(csv_path)
-    graph = segment_graph(segs, zoom, dx, dy)
+    graph = segment_graph(segs, zoom, dx, dy, size=size)
     loud = None
     if loudnorm:
         m = measure_loudness(segs)
         loud = {k: m[k] for k in ("input_i", "input_tp", "input_lra", "input_thresh", "target_offset")}
-        graph += (f";[aout]loudnorm=I={LOUD_I}:TP={LOUD_TP - 0.5}:LRA=11:measured_I={m['input_i']}:"
-                  f"measured_TP={m['input_tp']}:measured_LRA={m['input_lra']}:"
-                  f"measured_thresh={m['input_thresh']}:offset={m['target_offset']}:linear=true,"
+        # loudnorm treats a measured value of exactly 0 as "not given" and then silently runs in dynamic
+        # mode (seen with measured_LRA=0.00 on a steady tone), so never pass a literal zero
+        nz = {k: (v if float(v) != 0 else "0.01") for k, v in m.items() if k.startswith("input_")}
+        graph += (f";[aout]loudnorm=I={LOUD_I}:TP={LOUD_TP - 0.5}:LRA=11:measured_I={nz['input_i']}:"
+                  f"measured_TP={nz['input_tp']}:measured_LRA={nz['input_lra']}:"
+                  f"measured_thresh={nz['input_thresh']}:offset={m['target_offset']}:linear=true:print_format=json,"
                   f"aresample=48000[anorm]")
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_name(f".{out.stem}.part{out.suffix}")
-    run(FF + ["-v", "error"] + seg_inputs(segs) +
+    proc = run(FF + ["-v", "info" if loudnorm else "error"] + seg_inputs(segs) +
         ["-filter_complex", graph, "-map", "[vout]", "-map", "[anorm]" if loudnorm else "[aout]",
-         "-r", str(FPS), "-fps_mode", "cfr"] + X264 + ["-crf", str(crf), "-g", str(FPS)] + REC709 +
-        ["-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(tmp)])
+         "-r", str(FPS), "-fps_mode", "cfr"] + X264 + ["-crf", str(crf), "-g", str(FPS)] + DELIVERY + REC709 +
+        ["-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2", "-movflags", "+faststart", str(tmp)])
     tmp.replace(out)
+    if loudnorm:  # loudnorm silently falls back to dynamic mode when linear gain would break the peak limit
+        err = proc.stderr
+        loud["normalization_type"] = json.loads(err[err.rfind("{"):err.rfind("}") + 1]).get("normalization_type")
 
     cuts, cues, t, frame = [], [], 0.0, 0
     for i, s in enumerate(segs):
@@ -278,7 +304,7 @@ def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float
                            for n, (a, b, txt) in enumerate(cues, start=1)), encoding="utf-8")
     meta = {"output": str(out), "srt": str(srt), "frames": frame, "duration": round(t, 6), "cuts": cuts,
             "segments": [{"line": s["line"], "source": s["source"].name, "in": s["in"], "frames": s["frames"]}
-                         for s in segs], "framing": {"zoom": zoom, "dx": dx, "dy": dy}, "loudnorm": loud}
+                         for s in segs], "size": list(size), "framing": {"zoom": zoom, "dx": dx, "dy": dy}, "loudnorm": loud}
     out.with_suffix(".cuts.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     return meta
 
@@ -326,18 +352,20 @@ def detect(path: Path, silence_db: float, min_silence: float) -> dict:
 
 
 def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, silence_db: float = -45.0,
-       min_silence: float = 0.6, cut_window: float = 0.5) -> dict:
+       min_silence: float = 0.6, cut_window: float = 0.5, size: tuple[int, int] | None = None) -> dict:
     checks: list[dict] = []
 
     def add(name: str, ok: bool | None, detail: str) -> None:  # None = warning, needs a person to look
         checks.append({"check": name, "result": "PASS" if ok else ("WARN" if ok is None else "FAIL"),
                        "detail": detail})
 
+    meta = json.loads(cuts_json.read_text(encoding="utf-8")) if cuts_json else None
+    size = size or (tuple(meta["size"]) if meta and "size" in meta else (W, H))
     j = ffprobe(path)
     info = describe(j, str(path))
     v = next(s for s in j["streams"] if s["codec_type"] == "video")
     a = next((s for s in j["streams"] if s["codec_type"] == "audio"), None)
-    spec = {"size": (v["width"], v["height"]) == (W, H), "fps": rate(v.get("r_frame_rate")) == FPS,
+    spec = {"size": (v["width"], v["height"]) == tuple(size), "fps": rate(v.get("r_frame_rate")) == FPS,
             "codec": v.get("codec_name") == "h264", "pix_fmt": v.get("pix_fmt") == "yuv420p",
             "sar": v.get("sample_aspect_ratio", "1:1") in ("1:1", "0:1"),
             "color": (v.get("color_transfer"), v.get("color_primaries"), v.get("color_space")) ==
@@ -345,10 +373,9 @@ def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, silen
             "audio": bool(a) and a.get("codec_name") == "aac" and int(a.get("sample_rate", 0)) == 48000
             and a.get("channels") == 2}
     bad = [k for k, ok in spec.items() if not ok]
-    add("spec", not bad, "1080x1920 30fps h264 yuv420p SAR 1:1 Rec.709 AAC 48k stereo"
+    add("spec", not bad, f"{size[0]}x{size[1]} 30fps h264 yuv420p SAR 1:1 Rec.709 AAC 48k stereo"
         + (f"; wrong: {', '.join(bad)}" if bad else ""))
 
-    meta = json.loads(cuts_json.read_text(encoding="utf-8")) if cuts_json else None
     vdur = float(v.get("duration") or info["duration"])
     adur = float(a.get("duration") or 0) if a else 0.0
     if meta:
@@ -358,6 +385,9 @@ def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, silen
     add("av_sync", abs(vdur - adur) <= 1 / FPS + 0.05, f"video {vdur:.3f}s, audio {adur:.3f}s")
 
     lo = loudness(path)
+    ltype = ((meta or {}).get("loudnorm") or {}).get("normalization_type")
+    if ltype and ltype != "linear":
+        add("loudnorm_mode", None, f"loudnorm ran in {ltype} mode (it compresses dynamics); listen for pumping")
     add("loudness", abs(lo["integrated_lufs"] - LOUD_I) <= LOUD_TOL,
         f"{lo['integrated_lufs']} LUFS-I, target {LOUD_I} ±{LOUD_TOL}")
     add("true_peak", lo["true_peak_dbtp"] <= LOUD_TP, f"{lo['true_peak_dbtp']} dBTP, limit {LOUD_TP}")
@@ -430,11 +460,13 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--dy", type=float, default=0.0, help="vertical crop offset as a fraction of height")
     c.add_argument("--loudnorm", action="store_true", help=f"two-pass loudness to {LOUD_I} LUFS-I")
     c.add_argument("--crf", type=int, default=18)
+    c.add_argument("--size", choices=sorted(SIZES), default="1080x1920", help="output size (1440x2560 = 2K)")
     q = sub.add_parser("qc", help="check a finished reel")
     q.add_argument("video", type=Path)
     q.add_argument("--cuts", type=Path, help="OUT.cuts.json from `reel cut` (default: next to the video)")
     q.add_argument("--srt", type=Path, help="subtitle file (default: next to the video)")
     q.add_argument("--json", action="store_true", help="print the report as JSON")
+    q.add_argument("--size", choices=sorted(SIZES), help="expected size (default: from the cut list, else 1080x1920)")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "probe":
@@ -444,12 +476,14 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "cut":
             if args.zoom < 1:
                 raise ReelError("--zoom must be 1.0 or more (the frame is always filled)")
-            print(json.dumps(cut(args.edit, args.out, args.zoom, args.dx, args.dy, args.loudnorm, args.crf),
+            print(json.dumps(cut(args.edit, args.out, args.zoom, args.dx, args.dy, args.loudnorm, args.crf,
+                                 SIZES[args.size]),
                              ensure_ascii=False, indent=2))
         else:
             cuts = args.cuts or args.video.with_suffix(".cuts.json")
             srt = args.srt or args.video.with_suffix(".srt")
-            r = qc(args.video, cuts if cuts.is_file() else None, srt if srt.is_file() else None)
+            r = qc(args.video, cuts if cuts.is_file() else None, srt if srt.is_file() else None,
+                   size=SIZES[args.size] if args.size else None)
             print(json.dumps(r, ensure_ascii=False, indent=2)) if args.json else print_report(r)
             return 0 if r["ok"] else 1
     except ReelError as e:

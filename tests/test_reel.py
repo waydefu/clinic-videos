@@ -41,6 +41,15 @@ class PureFunctions(unittest.TestCase):
             {"codec_type": "audio", "codec_name": "pcm_s16le", "sample_rate": "48000", "channels": 2}]}
         self.assertEqual(reel.describe(j)["needs_normalize"], [])
 
+    def test_packet_jitter_overrides_frame_rate_guess(self):
+        j = {"format": {"duration": "3"}, "streams": [
+            {"codec_type": "video", "codec_name": "h264", "width": 1080, "height": 1920, "pix_fmt": "yuv420p",
+             "r_frame_rate": "30/1", "avg_frame_rate": "30/1", "color_transfer": "bt709",
+             "side_data_list": [{"side_data_type": "DOVI configuration record", "dv_profile": 8}]}]}
+        self.assertFalse(reel.describe(j, jitter=0.001)["video"]["vfr"])
+        d = reel.describe(j, jitter=0.05)
+        self.assertTrue(d["video"]["vfr"] and d["video"]["dolby_vision"] and d["video"]["hdr"])
+
     def test_parse_time(self):
         self.assertEqual(reel.parse_time("4.5"), 4.5)
         self.assertEqual(reel.parse_time("01:11.2"), 71.2)
@@ -89,6 +98,7 @@ class Pipeline(unittest.TestCase):
         out = self.tmp / "good.mp4"
         meta = reel.cut(e, out, zoom=1.2, loudnorm=True)
         self.assertEqual(meta["frames"], 45 + 42 + 51)
+        self.assertEqual(meta["loudnorm"]["normalization_type"], "linear")
         self.assertEqual(meta["cuts"], [1.5, 2.9])
         cues = reel.parse_srt(out.with_suffix(".srt").read_text(encoding="utf-8"))
         self.assertEqual([c["lines"] for c in cues], [["第一句"], ["第二句", "換行"]])
@@ -113,6 +123,22 @@ class Pipeline(unittest.TestCase):
                                                         out.with_suffix(".srt"))["checks"]}
         self.assertEqual(got["loudness"], "FAIL")
         self.assertEqual(got["subtitles"], "FAIL")
+        self.assertEqual(got["spec"], "PASS")
+
+    def test_vfr_file_is_detected(self):
+        vfr = self.tmp / "vfr.mkv"
+        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
+                        "-i", "testsrc2=s=320x240:r=30:d=3", "-vf", "select='not(between(n,30,39))'",
+                        "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", str(vfr)], check=True)
+        self.assertTrue(reel.probe(vfr)["video"]["vfr"])
+        self.assertFalse(reel.probe(self.work)["video"]["vfr"])
+
+    def test_2k_size(self):
+        e = self.edit("two_k.csv", ["work.mov,0.5,1.5,"])
+        out = self.tmp / "two_k.mp4"
+        meta = reel.cut(e, out, size=(1440, 2560), loudnorm=True)
+        self.assertEqual(meta["size"], [1440, 2560])
+        got = {c["check"]: c["result"] for c in reel.qc(out, out.with_suffix(".cuts.json"))["checks"]}
         self.assertEqual(got["spec"], "PASS")
 
     def test_edit_list_errors(self):

@@ -24,4 +24,5 @@ jobs:
       - name: reel tests
         run: |
           ffmpeg -hide_banner -version | head -1
+          ffmpeg -hide_banner -filters | grep -E ' (zscale|tonemap|loudnorm|ebur128|silencedetect|blackdetect) ' | wc -l | grep -qx 6
           python3 -m unittest tests/test_reel.py -v
