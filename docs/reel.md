@@ -33,7 +33,7 @@ python3 tools/reel.py normalize cases/案名/訪談原片.mov cases/案名/work.
 
 ### 3. 寫剪輯表（Paper Edit）
 
-`cases/案名/edit.csv`，用試算表編輯也可以：
+`cases/案名/edit.csv`，用試算表編輯也可以，但要存成「CSV UTF-8」（Excel 的一般「CSV」在繁中 Windows 會存成 Big5，程式會拒收）：
 
 ```csv
 source,in,out,subtitle
@@ -54,7 +54,7 @@ python3 tools/reel.py cut cases/案名/edit.csv -o cases/案名/out/粗剪_v01.m
 
 - `--zoom`：所有段落共用同一個放大倍率與裁切位置，避免人物在剪點之間忽大忽小。`--dx`、`--dy` 調整裁切中心（畫面寬、高的比例）。
 - `--size 1440x2560`：輸出 2K；預設 1080×1920。
-- `--loudnorm`：兩趟量測，把整體響度調到 −15 LUFS-I、峰值留在 −1.5 dBTP 以下。如果 FFmpeg 只能用壓縮動態的方式調整，`qc` 會提醒。
+- `--loudnorm`：兩趟量測，把整體響度調到 −15 LUFS-I，峰值目標 −1.5 dBTP。AAC 編碼後峰值可能再升高，是否合格以 `qc` 量到的 −1.0 dBTP 為準。如果 FFmpeg 只能用壓縮動態的方式調整，`qc` 會提醒。
 - 產出三個檔：影片、同名 `.srt` 字幕、同名 `.cuts.json`（每個剪點在成片的時間，給品管用）。
 
 ### 5. 品管
