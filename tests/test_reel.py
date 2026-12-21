@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
@@ -151,6 +152,58 @@ class Pipeline(unittest.TestCase):
                 reel.load_edit(self.edit("bad.csv", rows))
         with self.assertRaisesRegex(reel.ReelError, "missing column"):
             reel.load_edit(self.edit("nocol.csv", ["work.mov,0"], header="source,in"))
+        with self.assertRaisesRegex(reel.ReelError, "no value for out"):
+            reel.load_edit(self.edit("short.csv", ["work.mov,1"]))
+        big5 = self.tmp / "big5.csv"
+        big5.write_bytes("source,in,out,subtitle\nwork.mov,0,1,呼吸\n".encode("cp950"))
+        with self.assertRaisesRegex(reel.ReelError, "not UTF-8"):
+            reel.load_edit(big5)
+
+    def test_each_end_rounds_to_its_own_frame(self):
+        segs = reel.load_edit(self.edit("round.csv", ["work.mov,0.05,0.50,", "work.mov,1.0167,2.0167,"]))
+        # 0.05 s is frame 1.5 -> 2 and 0.50 s is frame 15: 13 frames ending exactly at 0.5 s
+        self.assertEqual([(round(s["in"] * 30), s["frames"]) for s in segs], [(2, 13), (31, 30)])
+
+    def test_out_is_checked_against_the_picture_not_the_file(self):
+        for ext in ("mov", "mkv"):  # Matroska has no stream duration, only a DURATION tag
+            with self.subTest(ext=ext):
+                longa = self.tmp / f"longa.{ext}"
+                subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y",
+                                "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=3",
+                                "-f", "lavfi", "-i", "sine=f=440:r=48000:d=4",
+                                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30",
+                                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                                "-c:a", "pcm_s16le", "-ac", "2", str(longa)], check=True)
+                info = reel.probe(longa)
+                self.assertEqual(info["needs_normalize"], [])
+                self.assertAlmostEqual(info["video"]["duration"], 3.0, places=2)
+                with self.assertRaisesRegex(reel.ReelError, "past the end of the picture"):
+                    reel.load_edit(self.edit(f"longa_{ext}.csv", [f"longa.{ext},2.5,3.6,"]))
+
+    def test_loudnorm_on_a_silent_cut_is_an_input_error(self):
+        mute = self.tmp / "mute.mov"
+        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
+                        "-i", "testsrc2=s=320x240:r=30:d=2", "-c:v", "libx264", "-preset", "ultrafast",
+                        "-pix_fmt", "yuv420p", str(self.tmp / "mute_raw.mp4")], check=True)
+        reel.normalize(self.tmp / "mute_raw.mp4", mute)  # adds a silent track
+        with self.assertRaisesRegex(reel.ReelError, "the cut is silent"):
+            reel.cut(self.edit("mute.csv", ["mute.mov,0,1.5,"]), self.tmp / "mute.mp4", loudnorm=True)
+
+    def test_loudnorm_threshold_at_its_default_stays_linear(self):
+        real = reel.measure_loudness
+
+        def at_default(segs):  # loudnorm reads measured_thresh=-70 as "not given"
+            return {**real(segs), "input_thresh": "-70.00"}
+        with mock.patch.object(reel, "measure_loudness", at_default):
+            # 3 s or longer: loudnorm runs anything shorter in linear mode whatever it is given
+            meta = reel.cut(self.edit("thr.csv", ["work.mov,0.0,3.9,"]), self.tmp / "thr.mp4", loudnorm=True)
+        self.assertEqual(meta["loudnorm"]["normalization_type"], "linear")
+
+    def test_qc_without_video_is_an_input_error(self):
+        wav = self.tmp / "aonly.m4a"
+        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
+                        "-i", "sine=f=440:d=1", "-c:a", "aac", str(wav)], check=True)
+        self.assertEqual(reel.main(["qc", str(wav)]), 2)
 
     def test_cli_exit_codes(self):
         self.assertEqual(reel.main(["cut", str(self.edit("e.csv", ["work.mov,2,1,"])),
