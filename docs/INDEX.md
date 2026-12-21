@@ -8,4 +8,7 @@
 | GitHub 設定做到哪 | [GITHUB-SETUP](GITHUB-SETUP.md) |
 | reel 怎麼用 | [reel](reel.md) |
 | 為什麼這樣設計、實測數字 | [DESIGN](DESIGN.md) |
+| 「做得好」的定義與出處 | [QUALITY](QUALITY.md) |
+| 從接案到交付的關卡、brief 格式 | [WORKFLOW](WORKFLOW.md) |
+| 剪輯清單檔與品牌設定的格式 | [TIMELINE](TIMELINE.md) |
 | 怎麼參與 | [CONTRIBUTING](../CONTRIBUTING.md) |
