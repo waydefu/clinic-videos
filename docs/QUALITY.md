@@ -107,4 +107,4 @@
 - [C1] CapCut 說明：自動字幕（官方）：https://www.capcut.com/help/auto-captions-in-capcut
 - [V1] NIQ：消費者對 AI 生成廣告的態度（廠商研究）：https://nielseniq.com/global/en/news-center/2024/niq-research-uncovers-hidden-consumer-attitudes-toward-ai-generated-ads/
 
-**還沒研究的**：醫療廣告法規（醫療法對病患見證類宣傳的限制）。做醫療類案件前要另外查衛福部的現行規定。
+**醫療廣告法規**：醫療類案件要投放廣告時，另外照 [MEDICAL-ADS-TW](MEDICAL-ADS-TW.md) 檢查（治療前後對比不得出現在廣告、患者分享要加警語等）。
