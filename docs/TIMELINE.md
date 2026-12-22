@@ -6,7 +6,7 @@
 
 兩者都用 JSON：Python 標準函式庫就能讀，和 `reel.py` 一樣不需要額外套件；也方便比對兩個版本差在哪。
 
-**狀態**：本文件是規格，輸出程式還沒照它實作。`reel cut` 目前讀的是較簡單的 CSV 剪輯表（[reel](reel.md)）；CSV 能表達的，清單檔都能表達。
+**狀態**：本文件是規格，輸出程式還沒照它實作。`reel cut` 目前讀的是較簡單的 CSV 剪輯表（[reel](reel.md)）；除了每段的字幕文字（見文末「還沒決定的」），CSV 能表達的，清單檔都能表達。
 
 ## 時間怎麼寫
 
@@ -39,16 +39,16 @@
      "frames": 60, "params": {"text": "真的有差嗎？"},
      "why": "業主選的鉤子方案 B（F02）"},
     {"id": "pose", "section": "hook", "type": "clip", "src": "film", "in": 6.10, "out": 8.10,
-     "speed": 1.0, "audio": {"mode": "follow", "fade_in": 0.05, "fade_out": 0.15},
+     "speed": 1.0, "audio": {"mode": "follow", "fade_in": 0.067, "fade_out": 0.15},
      "why": "原片的去背畫面；這段只有配樂、沒有字幕，原速播放"},
     {"id": "b1", "section": "body", "type": "clip", "src": "film", "in": 0.0, "out": 5.033,
      "why": "開頭自我介紹；5.06 起是笑聲，剪在笑聲前唯一的無聲處"},
     {"id": "b2", "section": "body", "type": "clip", "src": "film", "in": 8.4, "out": 86.1,
-     "audio": {"mode": "follow", "fade_in": 0.01},
+     "audio": {"mode": "follow", "fade_in": 0.067},
      "why": "訪談主體"},
     {"id": "b3", "section": "body", "type": "clip", "src": "film", "in": 86.1, "out": 90.4,
      "fit": 1.253, "audio": {"mode": "cut", "crossfade_next": 0.12},
-     "why": "對話截圖捲動太慢，壓到 47 格；聲音不變速，直接接下一段"},
+     "why": "對話截圖捲動太慢，畫面壓到成片約 1.25 秒；聲音不變速，直接接下一段"},
     {"id": "b4", "section": "cta", "type": "clip", "src": "film", "in": 90.4, "out": 97.0,
      "why": "片尾卡"}
   ],
@@ -90,7 +90,7 @@
 
 | `type` | 用途 | 長度怎麼定 |
 | --- | --- | --- |
-| `clip` | 素材裡的一段 | `in`～`out`，除以速度；或用 `fit` 直接指定成片秒數 |
+| `clip` | 素材裡的一段 | `in`～`out`，除以速度；或用 `fit` 直接指定成片秒數（已經是成片的長度，不再除以全片速度） |
 | `card` | 程式產生的畫面，例如問句卡、片尾卡 | `frames`（成片格數），不受全片速度影響 |
 | `still` | 一張圖片 | `frames` |
 
@@ -98,7 +98,7 @@
 
 輸出的最後一步一律是兩趟響度校正，目標取 `output.loudness_lufs` 與 `output.true_peak_dbtp`（[DESIGN](DESIGN.md) §6）。
 
-段落之間預設直接切；`transition_in` 可指定 `{"type": "xfade", "sec": 0.3}`。不論哪一種切法，聲音一律至少做 2 格淡變（[QUALITY](QUALITY.md) §2）。
+段落之間預設直接切；`transition_in` 可指定 `{"type": "xfade", "sec": 0.3}`。不論哪一種切法，聲音一律至少做 2 格（0.067 秒）淡變（[QUALITY](QUALITY.md) §1）。
 
 ## 清單檔檢查
 
@@ -140,7 +140,7 @@
 
 - 顏色、字型在元件裡用名字引用，換品牌時只改上半部。
 - `frame.content` 是版型裡可以放畫面的區域（x、y、寬、高，以 1440×2560 為準）。
-- `safe_zone` 依用途選規則；目前只有 Meta 廣告的官方數字，一般貼文也先用同一組。
+- `safe_zone` 依用途選規則；有官方數字的是 Meta Reels 廣告和 YouTube 直式廣告（[QUALITY](QUALITY.md) §1），一般貼文先用 Meta 那一組。
 - `rules` 是業主說過的風格偏好，附日期與原話；改設定時一併記下，之後的案子自動套用。
 - 預設值的來源見 [QUALITY](QUALITY.md) 的「品牌設定可調的項目」。
 
@@ -148,4 +148,4 @@
 
 - 元件庫（`question_card` 這類）的介面：每個元件吃哪些參數、輸出逐格圖片還是由 ffmpeg 直接畫。
 - 一支片做好幾個鉤子版本時，是複製整份清單檔，還是在清單檔裡列出替換規則。
-- 由逐字稿產生字幕時，斷句的規則。
+- 由逐字稿產生字幕時，斷句的規則；以及人工改過的字幕文字放在清單檔的哪裡（CSV 是每列一個 `subtitle`）。
