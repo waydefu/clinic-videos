@@ -1,13 +1,30 @@
-# Real case material (patient footage, edit lists, outputs) never enters git
-cases/
+# Real case material (patient footage, edit lists, outputs) never enters git.
+# No trailing slash: a link named "cases" to the phone's storage is ignored too.
+[cC][aA][sS][eE][sS]
 
 # Rendered videos and intermediate renders
-output/
-renders/
-*.mp4
-*.mov
-*.mkv
-*.webm
+[oO][uU][tT][pP][uU][tT]
+renders
+*.cuts.json
+
+# Media, in any capitalisation (phones write .MOV and .MP4)
+*.[mM][pP]4
+*.[mM]4[vV]
+*.[mM][oO][vV]
+*.[mM][kK][vV]
+*.[wW][eE][bB][mM]
+*.[aA][vV][iI]
+*.3[gG][pP]
+*.[mM][tT][sS]
+*.[wW][aA][vV]
+*.[mM][pP]3
+*.[mM]4[aA]
+*.[aA][aA][cC]
+*.[fF][lL][aA][cC]
+*.[oO][gG][gG]
+*.[oO][pP][uU][sS]
+*.[aA][mM][rR]
+*.[hH][eE][iI][cC]
 
 # Dependencies and caches
 node_modules/
