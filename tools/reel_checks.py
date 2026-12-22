@@ -51,6 +51,30 @@ def quiet_spans(levels: list[float], below: float, min_len: float) -> list[tuple
     return spans
 
 
+def lost_channels(left: list[float], right: list[float], mono: list[float],
+                  speech: float) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
+    """(times with sound on one side only, times when left and right cancel out), in steps of a second.
+
+    Looked at in pieces of 2 s: over a whole film, a stretch with one dead side passes for a pause.
+    """
+    win, hop = 2 * LEVELS_PER_SEC, LEVELS_PER_SEC
+    one: list[list[int]] = []
+    gone: list[list[int]] = []
+    last = max(len(left) - win, 0)
+    for i in [*range(0, last, hop), last]:
+        lf, rt, mid = (mean_db(ch[i:i + win]) for ch in (left, right, mono))
+        both = mean_db([lf, rt])
+        if both < speech - 12:
+            continue
+        for wrong, out in ((abs(lf - rt) > 20, one), (both - mid > 10, gone)):
+            if wrong and out and i <= out[-1][1]:
+                out[-1][1] = i + win
+            elif wrong:
+                out.append([i, i + win])
+    n = len(left)
+    return tuple([(a / LEVELS_PER_SEC, min(b, n) / LEVELS_PER_SEC) for a, b in found] for found in (one, gone))
+
+
 def cuts_on_sound(levels: list[float], cuts: list[float], speech: float, within: float = 12.0) -> list[float]:
     """Cuts with talking right up to the edge on either side: the likely places for half a syllable.
 
@@ -82,20 +106,33 @@ def steps(thumbs: list[bytes]) -> list[float]:
     return [0.0] + [difference(a, b) for a, b in zip(thumbs, thumbs[1:])]
 
 
-def flash_frames(step: list[float], longest: int = 5) -> list[tuple[int, int]]:
+def flash_frames(step: list[float], thumbs: list[bytes] | None = None, longest: int = 5) -> list[tuple[int, int]]:
     """Shots of 1-5 frames as (first frame, length): a big step in and a big step out, with no other cut nearby.
 
-    "No other cut nearby" leaves out fast dissolves and montages. ffmpeg's scdet is no help here: it reports the
-    step into a one-frame flash but not the step out of it.
+    "No other cut nearby" leaves out fast dissolves and montages, so a stray frame 1-5 frames from a real cut is not
+    found. At the start and end of the film one step is enough, if it stands out. With `thumbs`, a frame half-way
+    between the pictures before and after it (a dip to black, a wipe) is no shot. ffmpeg's scdet is no help here: it
+    reports the step into a one-frame flash but not the step out of it.
     """
-    hard = []
-    for i in range(1, len(step)):
+    n, hard = len(step), []
+    for i in range(1, n):
         near = sorted(step[max(1, i - 8):i] + step[i + 1:i + 9])
         if step[i] >= 3 and step[i] >= 4 * (near[len(near) // 2] if near else 0) + 1:
             hard.append(i)
-    return [(a, b - a) for a, b in zip(hard, hard[1:])
-            if b - a <= longest and min(step[a], step[b]) >= 8
-            and not any(a - longest <= x <= b + longest for x in hard if x not in (a, b))]
+
+    def stands_out(i: int) -> bool:
+        return step[i] >= 3 * max(step[max(1, i - 8):i] + step[i + 1:i + 9], default=0)
+    found, edges = [], [0, *hard, n]
+    for a, b in zip(edges, edges[1:]):
+        real = [x for x in (a, b) if 0 < x < n]
+        if (not real or b - a > longest or min(step[x] for x in real) < 8
+                or any(a - longest <= x <= b + longest for x in hard if x not in (a, b))
+                or len(real) == 1 and not stands_out(real[0])):
+            continue
+        if len(real) == 2 and thumbs and difference(thumbs[a - 1], thumbs[b]) > 0.9 * (step[a] + step[b]):
+            continue
+        found.append((a, b - a))
+    return found
 
 
 # relative luminance of a grey value (sRGB curve), as WCAG defines it
@@ -151,7 +188,7 @@ def strobing(thumbs: list[bytes], fps: int = FPS) -> list[tuple[float, float]]:
 def repeated_pictures(thumbs: list[bytes], at_least: int = 30) -> list[tuple[int, int, int]]:
     """The same moving picture shown twice, as (first frame, frame of the repeat, length).
 
-    A match must hold for a second or more at one fixed distance and be much better than the same comparison
+    A match must hold for about 1.5 s or more at one fixed distance and be much better than the same comparison
     6 frames off, otherwise every still talking head would match itself. Repeats at another zoom are not found.
     """
     win, off, n = 15, 6, len(thumbs)
@@ -252,8 +289,12 @@ def cue_layout(cue: dict, max_width: float) -> list[str]:
 
 _STYLE = [
     (r"。", "full stop: leave it out"),
-    (r"[，、]\s*$", "line ends with a comma"),
-    (r"(?<![A-Za-z0-9])[,!?;:]|[,!?;:](?=[\u3400-\u9fff])", "half-width punctuation: use ，！？；："),
+    (r"[,，、]\s*$", "line ends with a comma"),
+    # judged by the Chinese text around the mark: 10:30, 1,000, 3:1, "Dr. Lin" and a web address are fine
+    (r"[\u3000-\u9fff\uff00-\uffef]\s*[,!?;:]|[,!?;](?=\s*[\u3400-\u9fff])|:(?=[\u3400-\u9fff])"
+     r"|[\u3400-\u9fff].*[!?;:]\s*$", "half-width punctuation: use ，！？；："),
+    (r"[\u3400-\u9fff」』）]\s*(?:\.(?![\dA-Za-z.])|[()])|\((?=[\u3400-\u9fff])",
+     "half-width full stop or bracket: leave the stop out, use （）"),
     (r"\.{2,}|⋯|…{2,}|…\.", "ellipsis: use one …"),
     (r"[０-９]", "full-width digit: use 0-9"),
     (r"[！？!?]{2,}", "doubled ！？: use one"),

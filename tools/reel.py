@@ -138,7 +138,7 @@ def ffprobe(path: Path) -> dict:
 
 def pts_jitter(path: Path) -> float | None:
     """Spread of frame durations in seconds, from packet timestamps (the reliable VFR test)."""
-    out = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "packet=pts_time",
+    out = run(["ffprobe", "-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time",
                "-of", "csv=p=0", media(path)]).stdout
     # packets with side data (every one in .ts files) print a comma after the time
     ts = sorted(float(x) for x in re.findall(r"^-?\d+(?:\.\d+)?(?=,|$)", out, re.M))
@@ -146,12 +146,18 @@ def pts_jitter(path: Path) -> float | None:
     return (max(deltas) - min(deltas)) if len(deltas) > 1 else None
 
 
+def picture_stream(j: dict) -> dict | None:
+    """The first video stream that is not a cover picture."""
+    return next((s for s in j.get("streams", []) if s.get("codec_type") == "video"
+                 and not s.get("disposition", {}).get("attached_pic")), None)
+
+
 def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
     """Summarise ffprobe JSON and list why the file is not yet a working file."""
     streams = j.get("streams", [])
-    v = next((s for s in streams if s.get("codec_type") == "video"
-              and not s.get("disposition", {}).get("attached_pic")), None)
-    a = next((s for s in streams if s.get("codec_type") == "audio"), None)
+    v = picture_stream(j)
+    sounds = [s for s in streams if s.get("codec_type") == "audio"]
+    a = sounds[0] if sounds else None
     tags = {k.lower(): t for k, t in j.get("format", {}).get("tags", {}).items()}
     info: dict = {"path": path, "duration": round(float(j.get("format", {}).get("duration", 0) or 0), 3),
                   "made_by_normalize": tags.get("comment") == WORK_MARK and bool(v) and v.get("codec_name") == "h264",
@@ -175,7 +181,8 @@ def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
         hdr = transfer in HDR_TRANSFERS.values() or dovi is not None
         sar = rate((v.get("sample_aspect_ratio") or "").replace(":", "/")) or Fraction(1)
         start = float(v.get("start_time") or 0)
-        info["video"] = {"codec": v.get("codec_name"), "width": w, "height": h, "rotation": rot,
+        info["video"] = {"codec": v.get("codec_name"), "profile": v.get("profile"),
+                         "reorder": v.get("has_b_frames"), "width": w, "height": h, "rotation": rot,
                          "duration": round(stream_duration(v) or info["duration"], 3), "start": round(start, 3),
                          "pix_fmt": pix, "r_frame_rate": str(r_rate), "avg_frame_rate": str(avg_rate),
                          "vfr": vfr, "color_transfer": transfer, "color_primaries": primaries,
@@ -205,7 +212,7 @@ def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
     if a:
         start = float(a.get("start_time") or 0)
         info["audio"] = {"codec": a.get("codec_name"), "sample_rate": int(a.get("sample_rate", 0) or 0),
-                         "channels": a.get("channels"), "start": round(start, 3)}
+                         "channels": a.get("channels"), "start": round(start, 3), "tracks": len(sounds)}
         if info["audio"]["sample_rate"] != 48000 or a.get("channels") != 2:
             reasons.append("audio is not 48 kHz stereo")
         if abs(start) > 0.5 / FPS:
@@ -227,20 +234,19 @@ def stream_duration(s: dict) -> float | None:
 
 def frame_transfer(path: Path) -> str:
     """Transfer curve of the first decoded frame. Some phones name HLG only inside the pictures, not in the file."""
-    out = run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-read_intervals", "%+#1", "-show_entries",
+    out = run(["ffprobe", "-v", "error", "-select_streams", "V:0", "-read_intervals", "%+#1", "-show_entries",
                "frame=color_transfer", "-of", "default=nw=1:nk=1", media(path)]).stdout.split()
     return out[0] if out else "unknown"
 
 
 def probe(path: Path) -> dict:
     j = ffprobe(path)
-    pictures = [s for s in j.get("streams", []) if s.get("codec_type") == "video"]
-    has_v = bool(pictures)
-    if has_v and pictures[0].get("color_transfer", "unknown") in UNCLEAR_TRANSFERS:
-        pictures[0]["color_transfer"] = frame_transfer(path)
-    jitter = pts_jitter(path) if has_v else None
+    v = picture_stream(j)
+    if v and v.get("color_transfer", "unknown") in UNCLEAR_TRANSFERS:
+        v["color_transfer"] = frame_transfer(path)
+    jitter = pts_jitter(path) if v else None
     info = describe(j, str(path), jitter)
-    if has_v and jitter is None:
+    if v and jitter is None:
         info["needs_normalize"].append("cannot tell whether the frame rate is constant")
     return info
 
@@ -285,6 +291,8 @@ def picture_filters(v: dict, transfer: str | None = None) -> str:
     # Drop frames before the slow tone mapping, but do not repeat frames before it (24 and 25 fps sources).
     source_rate = float(rate(v["avg_frame_rate"]) or rate(v["r_frame_rate"]))
     chain = [f"fps={FPS}", colour] if source_rate > FPS else [colour, f"fps={FPS}"]
+    if v["width"] % 2 or v["height"] % 2:  # H.264 4:2:0 has even sizes only; zscale wants them too
+        chain.insert(0, "crop=trunc(iw/2)*2:trunc(ih/2)*2:0:0")
     if v["pixel_aspect"] != "1:1":
         chain.append("scale=trunc(iw*sar/2)*2:trunc(ih/2)*2,setsar=1")
     return ",".join(chain)
@@ -318,11 +326,13 @@ def normalize(src: Path, out: Path, crf: int = 16, transfer: str | None = None, 
         raise ReelError(f"{out} exists and was not made by this version of `reel normalize`, so it may be original "
                         "footage; choose another name, or add --force to replace it")
     vf = picture_filters(info["video"], transfer)
-    inputs, maps = DECODE + ["-i", media(src)], ["-map", "0:v:0"]
+    inputs, maps = DECODE + ["-i", media(src)], ["-map", "0:V:0"]
     mend, warnings = "", []
     if info["audio"]:
         maps += ["-map", "0:a:0"]
         mend, warnings = source_sound(src)
+        if info["audio"]["tracks"] > 1:
+            warnings.append(f"{info['audio']['tracks']} audio tracks; only the first is used")
     else:  # silent track so every later step can assume audio exists
         inputs += ["-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo"]
         maps += ["-map", "1:a:0", "-shortest"]
@@ -456,18 +466,26 @@ def framing_room(info: dict, zoom: float, size: tuple[int, int]) -> tuple[float,
     return tuple(max(0.0, (1 - out / (scale * src)) / 2) for out, src in ((ow, w), (oh, h)))
 
 
-def video_inputs(takes: list[dict], work: Path) -> tuple[list[str], list[str], str]:
-    """(ffmpeg input arguments, graph parts, labels to concatenate) for the pictures of all takes.
+def same_reader(take: dict) -> tuple:
+    """Takes with the same key can be read through one input. Other sizes, containers (time bases) or H.264 profiles
+    in one list come out with the wrong size or with wrong pictures."""
+    v = take["info"]["video"]
+    return take["source"].suffix.lower(), v["width"], v["height"], v["profile"], v["reorder"]
 
-    Takes in a row from one file share a single input, read through a list of in and out points. With one input per
-    take, every take keeps its own decoder and frames in memory until the end: 40 takes needed 2.7-3.9 GB, more than a
-    phone has free. This is safe only when no picture depends on one from before a keyframe (closed GOP), as in the
-    files `normalize` makes; others came out with missing and broken frames.
+
+def video_inputs(takes: list[dict], work: Path, frame: str) -> tuple[list[str], list[str], str]:
+    """(ffmpeg input arguments, graph parts, labels to concatenate) for the pictures of all takes, framed by `frame`.
+
+    Takes in a row from files of the same kind share a single input, read through a list of in and out points. With
+    one input per take, every take keeps its own decoder and frames in memory until the end: 40 takes needed
+    2.7-3.9 GB, more than a phone has free. This is safe only when no picture depends on one from before a keyframe
+    (closed GOP), as in the files `normalize` makes; others came out with missing and broken frames.
     """
     args, parts, labels = [], [], ""
-    for i, (src, group) in enumerate(itertools.groupby(takes, key=lambda t: t["source"])):
-        name, frames, listing = media(src).replace("'", "'\\''"), 0, ["ffconcat version 1.0"]
+    for i, (_, group) in enumerate(itertools.groupby(takes, key=same_reader)):
+        frames, listing = 0, ["ffconcat version 1.0"]
         for t in group:
+            name = media(t["source"]).replace("'", "'\\''")
             # half a frame early at both ends, below zero too: timestamps are rounded, and a frame that lands
             # a microsecond before its in point is dropped
             a, b = (t["first"] - 0.5) / FPS, (t["first"] + t["frames"] - 0.5) / FPS
@@ -477,7 +495,7 @@ def video_inputs(takes: list[dict], work: Path) -> tuple[list[str], list[str], s
         path.write_text("\n".join(listing) + "\n", encoding="utf-8")
         args += ["-an", *DECODE, "-f", "concat", "-safe", "0", "-segment_time_metadata", "1", "-i", str(path)]
         # frames are counted, not timed: a working file has a constant 30 fps
-        parts.append(f"[{i}:v:0]select=concatdec_select,settb=1/{FPS},setpts=N,trim=end_frame={frames}[p{i}]")
+        parts.append(f"[{i}:v:0]select=concatdec_select,settb=1/{FPS},setpts=N,trim=end_frame={frames},{frame}[p{i}]")
         labels += f"[p{i}]"
     return args, parts, labels
 
@@ -565,7 +583,7 @@ def keep_edited_srt(srt: Path, cuts_json: Path, text: str) -> str | None:
         written = None
     if written == sha256(srt):
         return None
-    backup = srt.with_suffix(".srt.bak")
+    backup = next(p for p in (srt.with_suffix(f".srt.bak{n}") for n in ("", *range(2, 10 ** 6))) if not p.exists())
     srt.replace(backup)
     return f"{srt.name} had been changed since the last cut; kept it as {backup.name} (correct subtitles in the CSV)"
 
@@ -580,7 +598,7 @@ def check_cut_options(zoom: float, dx: float, dy: float, crf: int) -> None:
 
 
 def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float = 0.0,
-        loudnorm: bool = False, crf: int = 18, size: tuple[int, int] = (W, H)) -> dict:
+        loudnorm: bool = False, crf: int = 18, size: tuple[int, int] = (W, H), force: bool = False) -> dict:
     check_cut_options(zoom, dx, dy, crf)
     if out.suffix.lower() != ".mp4":
         raise ReelError(f"{out}: the finished film must be an .mp4 file")
@@ -588,6 +606,9 @@ def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float
     takes = join_rows(segs)
     sources = list(dict.fromkeys(s["source"] for s in segs))
     keep_inputs(out, sources)
+    if out.exists() and not force and not out.with_suffix(".cuts.json").is_file():
+        raise ReelError(f"{out} exists and has no .cuts.json next to it, so it may be original footage; choose another "
+                        "name, or add --force to replace it")
     warnings = []
     for src in sources:
         room = framing_room(next(s["info"] for s in segs if s["source"] == src), zoom, size)
@@ -614,9 +635,9 @@ def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float
         sound = "[anorm]"
     srt, cuts_json = out.with_suffix(".srt"), out.with_suffix(".cuts.json")
     with tempfile.TemporaryDirectory(prefix="reel-") as work, part_file(out) as tmp:
-        v_args, v_parts, labels = video_inputs(takes, Path(work))
-        graph = ";".join(v_parts + [f"{labels}concat=n={len(v_parts)}:v=1:a=0,{framing(zoom, dx, dy, size)},"
-                                    "format=yuv420p[vout]", audio_graph(takes, len(v_parts))]) + tail
+        v_args, v_parts, labels = video_inputs(takes, Path(work), framing(zoom, dx, dy, size))
+        graph = ";".join(v_parts + [f"{labels}concat=n={len(v_parts)}:v=1:a=0,"  # counted again: concat takes a part of one frame for 0 s long
+                                    f"settb=1/{FPS},setpts=N,format=yuv420p[vout]", audio_graph(takes, len(v_parts))]) + tail
         log = run(FF + ["-v", "level+info" if loudnorm else "level+error", "-copyts"] + v_args + audio_inputs(takes) +
                   ["-filter_complex", graph, "-map", "[vout]", "-map", sound, "-r", str(FPS), "-fps_mode", "cfr"] +
                   X264 + ["-crf", str(crf), "-g", str(FPS)] + DELIVERY + REC709 +
@@ -701,21 +722,26 @@ def moov_first(path: Path) -> bool:
 def watch(path: Path) -> dict:
     """Decode the picture once: thumbnails, black and frozen stretches, decoding errors."""
     p = run(FF + ["-v", "level+info", *DECODE, "-i", media(path), "-map", "0:v:0", "-an", "-vf",
-                  f"blackdetect=d=0.1:pix_th=0.10,freezedetect=n=0.001:d=0.5,scale={rc.TW}:{rc.TH}:flags=area,"
+                  f"blackdetect=d=0.06:pix_th=0.10,freezedetect=n=0.001:d=0.5,scale={rc.TW}:{rc.TH}:flags=area,"
                   "format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"], binary=True)
     log = p.stderr.decode("utf-8", "replace")
     num = r"(-?[\d.]+(?:e[-+]?\d+)?)"
     thumbs = [p.stdout[i:i + rc.CELLS] for i in range(0, len(p.stdout) - rc.CELLS + 1, rc.CELLS)]
     starts, ends = ([float(x) for x in re.findall(rf"freeze_{k}: {num}", log)] for k in ("start", "end"))
-    return {"thumbs": thumbs, "errors": error_lines(log),
-            "black": [[float(a), float(b)] for a, b in re.findall(rf"black_start:{num} black_end:{num}", log)],
+    black, length = [], len(thumbs) / FPS
+    for a, b in ((float(a), float(b)) for a, b in re.findall(rf"black_start:{num} black_end:{num}", log)):
+        if b > length - 1.5 / FPS:
+            b = max(b, length)  # at the end of the file blackdetect gives the start of the last frame, not its end
+        if b - a > 0.09:
+            black.append([a, b])
+    return {"thumbs": thumbs, "errors": error_lines(log), "black": black,
             "frozen": [[a, b] for a, b in itertools.zip_longest(starts, ends)]}  # None: until the end
 
 
 def listen(path: Path) -> dict:
     """Decode the sound once: loudness, and the level of left, right and their mono mix every 20 ms."""
     p = run(FF + ["-v", "level+info", "-i", media(path), "-map", "0:a:0", "-vn", "-af",
-                  "ebur128=peak=true,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,"
+                  f"ebur128=peak=true,{IN_SYNC},aformat=sample_fmts=fltp:channel_layouts=stereo,"
                   f"pan=3c|c0=c0|c1=c1|c2=0.5*c0+0.5*c1,asetnsamples=n={48000 // rc.LEVELS_PER_SEC}:p=0,"
                   "astats=metadata=1:reset=1:measure_perchannel=RMS_level:measure_overall=none,"
                   "ametadata=mode=print:file=-", "-f", "null", "-"])
@@ -793,7 +819,7 @@ def check_picture(r: Report, seen: dict, meta: dict | None, vdur: float) -> None
     if frozen:
         r.add("frozen_picture", None, f"the picture stands still, check a card or still is intended: {spans(frozen)}")
 
-    short = {(a, n) for a, n in rc.flash_frames(rc.steps(thumbs))}
+    short = {(a, n) for a, n in rc.flash_frames(rc.steps(thumbs), thumbs)}
     if meta:
         edges = [0, *(round(c * FPS) for c in meta["cuts"]), meta["frames"]]
         short |= {(a, b - a) for a, b in zip(edges, edges[1:]) if b - a <= 5}
@@ -829,10 +855,12 @@ def check_sound(r: Report, heard: dict, meta: dict | None, vdur: float, min_sile
         r.add("channels", False, "no sound")
         return []
     side, lost = abs(left - right), speech - mono
-    r.add("channels", False if side > 20 or lost > 10 else None if side > 6 else True,
-          "sound on one side only" if side > 20 else
-          "left and right cancel each other: almost silent on a phone speaker" if lost > 10 else
-          f"left and right differ by {side:.0f} dB" if side > 6 else "sound on both sides")
+    one, gone = rc.lost_channels(heard["left"], heard["right"], heard["mono"], speech)
+    bad = [f"sound on one side only: {spans(one)}"] if one else ["sound on one side only"] if side > 20 else []
+    if gone or lost > 10:
+        bad.append("left and right cancel each other, almost silent on a phone speaker" + (f": {spans(gone)}" if gone else ""))
+    r.rate("channels", bad, [f"left and right differ by {side:.0f} dB"] if side > 6 and not bad else [],
+           "sound on both sides")
 
     cuts = meta["cuts"] if meta else []
     quiet = rc.quiet_spans(both, speech - silence_drop, min_silence)
@@ -889,7 +917,7 @@ def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, min_s
     meta = read_cut_list(cuts_json) if cuts_json else None
     size = size or (tuple(meta["size"]) if meta and "size" in meta else (W, H))
     j = ffprobe(path)
-    v = next((s for s in j["streams"] if s["codec_type"] == "video"), None)
+    v = picture_stream(j)
     if v is None:
         raise ReelError(f"{path}: no video stream")
     a = next((s for s in j["streams"] if s["codec_type"] == "audio"), None)
@@ -968,6 +996,7 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--dy", type=float, default=0.0, help="move the crop down, as a fraction of the source height")
     c.add_argument("--loudnorm", action="store_true", help=f"two-pass loudness to {LOUD_I} LUFS-I")
     c.add_argument("--crf", type=int, default=18)
+    c.add_argument("--force", action="store_true", help="replace OUT even if it may be original footage")
     c.add_argument("--size", choices=list(SIZES), default="1080x1920",
                    help="output size (1440x2560 = 2K, 480x854 = preview)")
     q = sub.add_parser("qc", help="check a finished reel")
@@ -987,7 +1016,8 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "normalize":
             result = normalize(args.src, args.out, args.crf, args.transfer, args.force)
         elif args.cmd == "cut":
-            result = cut(args.edit, args.out, args.zoom, args.dx, args.dy, args.loudnorm, args.crf, SIZES[args.size])
+            result = cut(args.edit, args.out, args.zoom, args.dx, args.dy, args.loudnorm, args.crf, SIZES[args.size],
+                         args.force)
         else:
             r = qc(args.video, sidecar(args.cuts, args.video.with_suffix(".cuts.json")),
                    sidecar(args.srt, args.video.with_suffix(".srt")), args.min_silence, args.silence_drop,
@@ -1009,6 +1039,8 @@ def main(argv: list[str] | None = None) -> int:
 if __name__ == "__main__":
     # A plain kill would leave ffmpeg encoding on its own; as an exception it stops ffmpeg and removes the .part file.
     signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    if hasattr(signal, "SIGHUP") and signal.getsignal(signal.SIGHUP) != signal.SIG_IGN:  # ignored under nohup
+        signal.signal(signal.SIGHUP, lambda *_: sys.exit(129))
     if hasattr(signal, "SIGPIPE"):
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)  # `reel qc film.mp4 | head -1` ends quietly
     try:

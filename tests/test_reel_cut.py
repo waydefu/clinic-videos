@@ -4,7 +4,11 @@ import json
 import os
 import re
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -48,6 +52,24 @@ class Frames(MediaCase):
                 self.assertEqual(frame_numbers(out), numbers)
                 self.assertEqual(meta["frames"], len(numbers))
 
+    def test_sources_take_turns(self):
+        """Files of different kinds, sizes and quality, and takes of one frame, must not shift what follows."""
+        raw = self.tmp / "raw.mov"
+        if not (self.tmp / "exact.mov").exists():
+            reel.normalize(raw, self.tmp / "exact.mov", crf=0)  # another H.264 profile
+            make(self.tmp / "big.mp4", NUMBERS.replace("s=180x320", "s=360x640"), TONE, "-c:a", "aac", seconds=2)
+            reel.normalize(self.tmp / "big.mp4", self.tmp / "big.mov")
+        for other in ("w.mkv", "exact.mov", "big.mov"):
+            with self.subTest(other=other):
+                rows, want = [], []
+                for k in range(8):
+                    a, n = 5 * k, 1 + k % 3
+                    rows += [f"w.mov,{(100 + a) / 30:.4f},{(110 + a) / 30:.4f},", f"{other},{a / 30:.4f},{(a + n) / 30:.4f},"]
+                    want += [*range(100 + a, 110 + a), *range(a, a + n)]
+                out, meta = self.cut(f"turns_{Path(other).stem}{other[-1]}", *rows)
+                self.assertEqual(frame_numbers(out), want)
+                self.assertEqual(meta["frames"], len(want))
+
     def test_consecutive_takes_of_one_source_share_an_input(self):
         """One decoder per row needed 2.7 GB for 40 rows, more than a phone has free."""
         rows = [f"w.mov,{k * 0.15:.2f},{k * 0.15 + 0.1:.2f}," for k in range(40)]
@@ -57,6 +79,7 @@ class Frames(MediaCase):
         encode = next(c for c in commands if c[0] == "ffmpeg" and str(out.with_name(".many.part.mp4")) in c)
         self.assertEqual(encode.count("concat"), 1)
         self.assertEqual(encode.count("-vn"), 40)
+        self.assertEqual(encode[len(encode) - encode[::-1].index("-threads")], "4")  # the encoder's own limit
         self.assertEqual(len(frame_numbers(out)), 40 * 3)
 
     def test_rows_that_carry_on_are_one_take(self):
@@ -92,6 +115,9 @@ class Frames(MediaCase):
         self.assertIn("hand.srt.bak", " ".join(self.cut("hand", *rows)[1]["warnings"]))
         self.assertIn("改過", out.with_suffix(".srt.bak").read_text(encoding="utf-8"))
         self.assertIn("原來", srt.read_text(encoding="utf-8"))
+        srt.write_text("第二次改", encoding="utf-8")
+        self.assertIn("hand.srt.bak2", " ".join(self.cut("hand", *rows)[1]["warnings"]))
+        self.assertIn("改過", out.with_suffix(".srt.bak").read_text(encoding="utf-8"))
 
     def test_cut_list_describes_this_very_file(self):
         out, _ = self.cut("meta", "w.mov,1.0,2.0,一", "w.mov,4.0,5.0,二")
@@ -126,6 +152,12 @@ class Frames(MediaCase):
             reel.cut(edit(self.tmp / "self.csv", "w.mov,1,2,"), self.tmp / "alias.mp4")
         with self.assertRaisesRegex(reel.ReelError, "also an input"):
             reel.normalize(self.tmp / "raw.mov", self.tmp / "raw.mov")
+        shutil.copy(self.tmp / "raw.mov", self.tmp / "phone.mp4")  # Android phones record .mp4
+        with self.assertRaisesRegex(reel.ReelError, "may be original footage"):
+            reel.cut(edit(self.tmp / "self.csv", "w.mov,1,2,"), self.tmp / "phone.mp4", size=SMALL)
+        self.assertEqual((self.tmp / "phone.mp4").read_bytes(), (self.tmp / "raw.mov").read_bytes())
+        reel.cut(edit(self.tmp / "self.csv", "w.mov,1,2,"), self.tmp / "phone.mp4", size=SMALL, force=True)
+        reel.cut(edit(self.tmp / "self.csv", "w.mov,1,2,"), self.tmp / "phone.mp4", size=SMALL)  # its own film
         shutil.copy(self.tmp / "raw.mov", self.tmp / "other.mov")
         with self.assertRaisesRegex(reel.ReelError, "may be original footage"):
             reel.normalize(self.tmp / "raw.mov", self.tmp / "other.mov")
@@ -150,6 +182,19 @@ class Frames(MediaCase):
             raise KeyboardInterrupt
         self.assertEqual([p.name for p in self.tmp.iterdir() if "stopped" in p.name], ["stopped.mp4"])
         self.assertEqual(out.read_bytes(), b"the film from before")
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "no SIGHUP here")
+    def test_a_closed_terminal_stops_the_work_cleanly(self):
+        big = make(self.tmp / "long.mp4", "testsrc2=s=720x1280:r=30:d={seconds}", TONE, "-c:a", "aac", seconds=30)
+        p = subprocess.Popen([sys.executable, reel.__file__, "normalize", big, self.tmp / "hup_w.mov"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
+        until = time.monotonic() + 20
+        while p.poll() is None and not list(self.tmp.glob(".hup_w*")) and time.monotonic() < until:
+            time.sleep(0.05)
+        p.send_signal(signal.SIGHUP)
+        self.assertEqual(p.wait(20), 129)
+        self.assertEqual([f.name for f in self.tmp.iterdir() if "hup_w" in f.name], [])
 
 
 class Sync(MediaCase):
@@ -228,7 +273,7 @@ class Normalize(MediaCase):
     def test_dolby_vision_uses_the_ordinary_picture_inside(self):
         v = {"dolby_vision": True, "color_transfer": "unknown", "color_primaries": "unknown", "color_space": "unknown",
              "pix_fmt": "yuv420p10le", "full_range": False, "avg_frame_rate": "30", "r_frame_rate": "30",
-             "pixel_aspect": "1:1"}
+             "pixel_aspect": "1:1", "width": 1080, "height": 1920}
         for base, word in ((1, "tin=smpte2084"), (4, "tin=arib-std-b67"), (2, "format=yuv420p")):
             self.assertIn(word, reel.picture_filters({**v, "dolby_vision_base": base}))
         with self.assertRaisesRegex(reel.ReelError, "Dolby Vision"):
@@ -236,7 +281,8 @@ class Normalize(MediaCase):
 
     def test_frames_are_dropped_before_and_repeated_after_the_slow_colour_step(self):
         v = {"dolby_vision": False, "dolby_vision_base": None, "color_transfer": "arib-std-b67", "pixel_aspect": "1:1",
-             "color_primaries": "bt2020", "color_space": "bt2020nc", "pix_fmt": "yuv420p10le", "full_range": False}
+             "color_primaries": "bt2020", "color_space": "bt2020nc", "pix_fmt": "yuv420p10le", "full_range": False,
+             "width": 1080, "height": 1920}
         self.assertTrue(reel.picture_filters({**v, "avg_frame_rate": "60", "r_frame_rate": "60"}).startswith("fps=30,"))
         self.assertTrue(reel.picture_filters({**v, "avg_frame_rate": "24", "r_frame_rate": "24"}).endswith(",fps=30"))
 
@@ -244,6 +290,25 @@ class Normalize(MediaCase):
         src = self.picture("wide", "setsar=4/3,format=yuv420p", "-c:v", "libx264", size="96x72")
         v = reel.normalize(src, self.tmp / "wide_w.mov")["result"]["video"]
         self.assertEqual((v["width"], v["height"], v["pixel_aspect"]), (128, 72, "1:1"))
+
+    def test_odd_sizes(self):
+        ffmpeg("-f", "lavfi", "-i", "testsrc=s=61x81:r=30:d=0.5", "-c:v", "libx264", "-pix_fmt", "yuv444p",
+               self.tmp / "odd.mkv")
+        v = reel.normalize(self.tmp / "odd.mkv", self.tmp / "odd_w.mov")["result"]["video"]
+        self.assertEqual((v["width"], v["height"]), (60, 80))
+
+    def test_cover_picture_is_not_the_film(self):
+        ffmpeg("-f", "lavfi", "-i", TONE.format(seconds=1), "-f", "lavfi", "-i", "color=red:s=64x64:r=1:d=1",
+               "-map", "0", "-map", "1", "-c:v", "mjpeg", "-frames:v", "1", "-disposition:v:0", "attached_pic",
+               self.tmp / "cover.m4a")
+        self.assertIn("no video stream", reel.probe(self.tmp / "cover.m4a")["needs_normalize"])
+        with self.assertRaisesRegex(reel.ReelError, "no video stream"):
+            reel.qc(self.tmp / "cover.m4a")
+
+    def test_second_audio_track_is_reported(self):
+        ffmpeg("-f", "lavfi", "-i", "color=gray:s=64x64:r=30:d=1", "-f", "lavfi", "-i", "anullsrc=d=1", "-f", "lavfi",
+               "-i", TONE.format(seconds=1), "-map", "0", "-map", "1", "-map", "2", self.tmp / "two.mov")
+        self.assertIn("2 audio tracks", " ".join(reel.normalize(self.tmp / "two.mov", self.tmp / "two_w.mov")["warnings"]))
 
     def test_private_tags_stay_behind(self):
         raw = make(self.tmp / "tags.mov", "color=gray:s=64x64:r=30:d={seconds}", TONE, "-c:a", "aac",
@@ -265,6 +330,33 @@ class Normalize(MediaCase):
         self.assertIn("only the left channel", " ".join(r["warnings"]))
         right = ffmpeg("-i", self.tmp / "left_w.mov", "-af", "pan=mono|c0=c1", "-f", "s16le", "-")
         self.assertGreater(max(right), 0)
+
+    def test_doubtful_footage_is_reported(self):
+        raw = make(self.tmp / "clip.mov", "testsrc2=s=64x64:r=30:d={seconds}", TONE, "-af", "volume=30dB",
+                   "-c:a", "pcm_s16le", seconds=2)
+        self.assertIn("clipped", " ".join(reel.normalize(raw, self.tmp / "clip_w.mov")["warnings"]))
+        data = bytearray(raw.read_bytes())
+        at = data.index(b"mdat") + 2000
+        data[at:at + 3000] = bytes(b ^ 0x5a for b in data[at:at + 3000])
+        (self.tmp / "hurt.mov").write_bytes(data)
+        self.assertIn("damaged", " ".join(reel.normalize(self.tmp / "hurt.mov", self.tmp / "hurt_w.mov")["warnings"]))
+
+    def test_chapters_stay_behind(self):
+        (self.tmp / "ch.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=900\ntitle=somebody\n")
+        raw = make(self.tmp / "ch0.mp4", "color=gray:s=64x64:r=30:d={seconds}", TONE, "-c:a", "aac", seconds=1)
+        ffmpeg("-i", raw, "-i", self.tmp / "ch.txt", "-map_chapters", "1", "-c", "copy", self.tmp / "ch.mp4")
+        self.assertIn(b"somebody", (self.tmp / "ch.mp4").read_bytes())
+        reel.normalize(self.tmp / "ch.mp4", self.tmp / "ch_w.mov")
+        self.assertNotIn(b"somebody", (self.tmp / "ch_w.mov").read_bytes())
+
+    def test_dx_moves_the_crop_right(self):
+        raw = make(self.tmp / "ramp.mov", "nullsrc=s=180x320:r=30:d={seconds},geq=lum='X':cb=128:cr=128", TONE,
+                   "-c:a", "pcm_s16le", seconds=1)
+        reel.normalize(raw, self.tmp / "ramp_w.mov")
+        middle = [ffmpeg("-i", self.cut(f"dx{k}", "ramp_w.mov,0,1,", zoom=2, dx=dx)[0], "-vf", "scale=1:1:flags=area",
+                         "-frames:v", "1", "-f", "rawvideo", "-pix_fmt", "gray", "-")[0]
+                  for k, dx in enumerate((-0.2, 0, 0.2))]
+        self.assertEqual(middle, sorted(set(middle)))
 
     def test_transport_stream_timestamps_are_read(self):
         """ffprobe prints a comma after each time in .ts files; without a time the VFR test silently passed."""

@@ -11,7 +11,8 @@ from reel_media import SMALL, detail, edit, ffmpeg, make, reel, results
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
 # Bursts of noise like syllables over a quiet room; nothing at all from 6.0 to 7.2 s, only the room.
-TALK = ("anoisesrc=r=48000:d={seconds}:a=0.4:c=pink:seed=3,volume='if(between(t,6,7.2),0.004,"
+TALK = ("anoisesrc=r=48000:d={seconds}:a=0.4:c=pink:seed=3,highpass=f=300,lowpass=f=5000,"
+        "volume='if(between(t,6,7.2),0.004,"
         "if(lt(mod(t,0.5),0.3),1,0.02))':eval=frame,aformat=channel_layouts=stereo")
 PICTURE = "testsrc2=s=180x320:r=30:d={seconds},hue=h=20*t"
 
@@ -69,6 +70,10 @@ class Films(unittest.TestCase):
         self.assertEqual(results(r)["channels"], "FAIL")
         r = self.damaged("phase", "-af", "pan=stereo|c0=c0|c1=-1*c0", *audio)
         self.assertEqual(results(r)["channels"], "FAIL")
+        # one side dies half-way: over the whole film that looked like a pause
+        r = self.damaged("dies", "-filter_complex", "[0:a]channelsplit[l][r];[r]volume=0:enable='gt(t,2.5)'[q];"
+                         "[l][q]amerge=2[a]", "-map", "0:v", "-map", "[a]", *audio)
+        self.assertEqual(results(r)["channels"], "FAIL")
         r = self.damaged("late", "-itsoffset", "0.3", "-i", str(self.good), "-map", "0:v", "-map", "1:a", *audio)
         self.assertEqual(results(r)["av_sync"], "FAIL")
         r = self.damaged("mute", "-af", "volume=0", *audio)
@@ -86,6 +91,8 @@ class Films(unittest.TestCase):
         self.assertIn("flashing", [c for c, x in results(r).items() if x == "FAIL"])
         r = self.damaged("freeze", "-vf", "loop=loop=30:size=1:start=20,setpts=N/30/TB,trim=end_frame=134", *x264)
         self.assertEqual(results(r)["frozen_picture"], "WARN")
+        r = self.damaged("tail", "-vf", "drawbox=c=black:t=fill:enable='gte(n,144)'", *x264)
+        self.assertIn("4.80-4.90s", detail(r, "black_frames"))
         r = self.damaged("black", "-vf", "drawbox=c=black:t=fill:enable='between(t,1,1.5)'", *x264)
         self.assertEqual(results(r)["black_frames"], "WARN")
 
@@ -107,6 +114,14 @@ class Films(unittest.TestCase):
         out = self.tmp / "rotated.mp4"
         ffmpeg("-display_rotation", "90", "-i", self.good, "-c", "copy", out)
         return out
+
+    def test_a_hole_in_the_sound_is_silence(self):
+        """Joining clips can leave a gap that exists only in the timestamps; a player plays it as silence."""
+        out = self.tmp / "hole.mp4"
+        ffmpeg("-i", self.good, "-c:v", "copy", "-af", "aselect='not(between(t,1.6,2.4))'", "-c:a", "aac", "-b:a", "128k",
+               out)
+        r = reel.qc(out, self.good.with_suffix(".cuts.json"), size=SMALL)
+        self.assertEqual(results(r)["silence_at_cuts"], "FAIL")
 
     def test_edit_mistakes(self):
         film = self.make_cut("twice", "w.mov,0.0,1.225,", "w.mov,3.0,4.225,", "w.mov,0.0,1.225,")
@@ -135,6 +150,51 @@ class Films(unittest.TestCase):
         for encoding in ("utf-16", "cp950"):
             with self.subTest(encoding=encoding), self.assertRaisesRegex(reel.ReelError, "not UTF-8"):
                 srt(one.format("慢慢吸氣"), encoding)
+
+    def test_limits_are_the_documented_ones(self):
+        self.assertEqual((reel.LOUD_I, reel.LOUD_TOL, reel.LOUD_TP), (-15.0, 0.5, -1.0))
+
+    def test_wrong_format(self):
+        x264 = ["-c:v", "libx264", "-preset", "ultrafast"]
+        for name, options, word in (
+                ("mono", ["-c:v", "copy", "-c:a", "aac", "-ac", "1"], "audio"),
+                ("untagged", [*x264, "-c:a", "copy", "-colorspace", "smpte170m"], "color"),
+                ("p422", [*x264, "-pix_fmt", "yuv422p", "-c:a", "copy"], "pix_fmt"),
+                ("wide", [*x264, "-vf", "setsar=4/3", "-c:a", "copy"], "sar"),
+                ("mpeg4", ["-c:v", "mpeg4", "-q:v", "2", "-c:a", "copy"], "codec")):
+            out = self.tmp / f"{name}.mp4"
+            ffmpeg("-i", self.good, *reel.REC709, *options, "-movflags", "+faststart", out)
+            with self.subTest(name):
+                self.assertIn(word, detail(self.qc(out), "spec").partition("wrong: ")[2])
+
+    def test_reminders(self):
+        def warns(film, check, **options):
+            self.assertEqual(results(self.qc(film, **options)).get(check), "WARN", check)
+        audio = ["-c:v", "copy", "-c:a", "aac", "-b:a", "128k"]
+        ffmpeg("-i", self.good, "-c", "copy", "-t", "2.5", self.tmp / "index.mp4")
+        text = detail(self.qc(self.tmp / "index.mp4"), "upload")
+        self.assertIn("index at the end", text)
+        self.assertIn("3 s to 15 min", text)
+        warns(self.tmp / "index.mp4", "upload")
+        self.assertEqual(results(self.damaged("side", "-af", "pan=stereo|c0=c0|c1=0.4*c1", *audio))["channels"], "WARN")
+        self.assertEqual(results(self.damaged("loud", "-af", "volume=12dB", *audio))["true_peak"], "FAIL")
+        r, levels = reel.Report([]), [-20.0] * 100 + [-36.0] * 50 + [-20.0] * 100  # a word is gone, music goes on
+        reel.check_sound(r, {"integrated_lufs": -15.0, "true_peak_dbtp": -2.0, "left": levels, "right": levels,
+                             "mono": levels}, {"cuts": [2.0]}, 5.0, 0.6, 20.0, 0.5)
+        self.assertIn("only background", detail({"checks": r.checks}, "silence_at_cuts"))
+        warns(self.make_cut("dead_air", "w.mov,3.0,8.0,"), "silence_elsewhere")
+        warns(self.make_cut("syllable", "w.mov,0.0,2.1,", "w.mov,3.1,5.0,"), "cuts_on_speech")
+        warns(self.make_cut("three", "w.mov,0.0,2.4,", "w.mov,5.0,5.1,", "w.mov,2.9,4.4,"), "short_shots")
+        film = self.make_cut("same", "w.mov,0.0,2.0,", "w.mov,3.0,5.0,", "w.mov,0.0,2.0,")
+        film.with_suffix(".cuts.json").unlink()
+        warns(film, "repeated_shots")
+        meta = json.loads(self.good.with_suffix(".cuts.json").read_text(encoding="utf-8"))
+        meta["loudnorm"]["normalization_type"] = "dynamic"
+        (self.tmp / "dyn.json").write_text(json.dumps(meta))
+        warns(self.good, "loudnorm_mode", cuts_json=self.tmp / "dyn.json")
+        (self.tmp / "overlap.srt").write_text("1\n00:00:00,000 --> 00:00:02,000\n一\n\n2\n00:00:01,000 --> 00:00:03,000\n二\n",
+                                              encoding="utf-8")
+        self.assertIn("overlaps", detail(self.qc(self.good, srt=self.tmp / "overlap.srt"), "subtitles"))
 
     def test_command_line(self):
         def run(*args):

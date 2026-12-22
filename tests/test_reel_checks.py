@@ -47,6 +47,15 @@ class Sound(unittest.TestCase):
         self.assertEqual(rc.cuts_on_sound(levels, [2.2], self.TALK), [])
         self.assertEqual(rc.cuts_on_sound(levels, [1.0, 2.2], self.TALK), [1.0])
 
+    def test_lost_channels(self):
+        talk, dead, n = [self.TALK] * 500, [self.TALK] * 250 + [rc.SILENT_DB] * 250, 500
+        self.assertEqual(rc.lost_channels(talk, talk, talk, self.TALK), ([], []))
+        (one,), gone = rc.lost_channels(talk, dead, talk, self.TALK)
+        self.assertEqual((one[1], gone), (n / rc.LEVELS_PER_SEC, []))
+        self.assertAlmostEqual(one[0], 5, delta=1)
+        one, (gone,) = rc.lost_channels(talk, talk, dead, self.TALK)
+        self.assertEqual((one, gone[1]), ([], n / rc.LEVELS_PER_SEC))
+
 
 class Picture(unittest.TestCase):
     def test_flash_frame_between_two_shots(self):
@@ -57,6 +66,18 @@ class Picture(unittest.TestCase):
         self.assertEqual(rc.flash_frames(rc.steps(moving(1, 40) + moving(2, 40))), [])
         montage = [f for seed in range(12) for f in moving(seed, 4)]
         self.assertEqual(rc.flash_frames(rc.steps(montage)), [])
+
+    def test_stray_frame_at_either_end(self):
+        a, b = moving(1, 40), moving(2, 40)
+        self.assertEqual(rc.flash_frames(rc.steps(a[:1] + b)), [(0, 1)])
+        self.assertEqual(rc.flash_frames(rc.steps(a + b[:2])), [(40, 2)])
+
+    def test_dips_and_wipes_are_no_flash(self):
+        a, b = moving(1, 40), moving(2, 40)
+        half = [bytes((x + y) // 2 for x, y in zip(a[-1], b[0]))]
+        self.assertEqual(rc.flash_frames(rc.steps(a + half + b), a + half + b), [])
+        flash = a + flat(255) + b
+        self.assertEqual(rc.flash_frames(rc.steps(flash), flash), [(40, 1)])
 
     def test_strobing_counts_four_flashes_in_a_second(self):
         dark, light = flat(20, 1)[0], flat(235, 1)[0]
@@ -113,11 +134,14 @@ class Subtitles(unittest.TestCase):
         self.assertEqual(rc.cue_layout(cue(0, 1, "  "), 14), ["no text"])
 
     def test_style(self):
-        for good in ("慢慢吸氣，再吐氣", "可以嗎？", "差不多 1.5 公尺", "3:1 的比例", "先等等…"):
+        for good in ("慢慢吸氣，再吐氣", "可以嗎？", "差不多 1.5 公尺", "3:1 的比例", "先等等…", "10:30 開始", "約 1,000 人",
+                     "Dr. Lin 說", "Q: 為什麼", 'He said "yes", OK', "用 CPAP 100%, OK", "先吸氣（慢）", "用 .NET"):
             with self.subTest(text=good):
                 self.assertEqual(rc.cue_style(cue(0, 1, good)), [])
         for bad, word in (("這樣就好。", "full stop"), ("先吸氣，", "comma"), ("吸氣,吐氣", "half-width"),
-                          ("等等...", "ellipsis"), ("１０次", "full-width digit"), ("真的嗎？！", "doubled")):
+                          ("等等...", "ellipsis"), ("１０次", "full-width digit"), ("真的嗎？！", "doubled"), ("這樣就好.", "full stop"),
+                          ("體重 80,", "comma"), ("你用過 CPAP?", "half-width"), ("100%, 然後", "half-width"),
+                          ("(笑)好", "bracket")):
             with self.subTest(text=bad):
                 self.assertIn(word, " ".join(rc.cue_style(cue(0, 1, bad))))
 
