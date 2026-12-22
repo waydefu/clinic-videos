@@ -9,8 +9,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest import mock
 from pathlib import Path
+from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import reel  # noqa: E402
@@ -55,14 +55,27 @@ class PureFunctions(unittest.TestCase):
         self.assertEqual(reel.parse_time("4.5"), 4.5)
         self.assertEqual(reel.parse_time("01:11.2"), 71.2)
         self.assertEqual(reel.parse_time("1:02:03.5"), 3723.5)
-        with self.assertRaises(reel.ReelError):
-            reel.parse_time("1m2s")
+        for bad in ("1m2s", "1:75", "1:60:00", "", "-1", "1e3", "1,5"):
+            with self.subTest(bad=bad), self.assertRaises(reel.ReelError):
+                reel.parse_time(bad)
 
-    def test_srt_and_width(self):
+    def test_srt(self):
         cues = reel.parse_srt("1\n00:00:01,000 --> 00:00:02,500\n第一行\n第二行\n\n")
         self.assertEqual((cues[0]["start"], cues[0]["end"], len(cues[0]["lines"])), (1.0, 2.5, 2))
-        self.assertEqual(reel.text_width("ab全形"), 3)
         self.assertEqual(reel.fmt_srt_time(3723.5), "01:02:03,500")
+        self.assertEqual(reel.fmt_srt_time(41 / 30), "00:00:01,366")  # rounding up would show the old line one frame on
+
+    def test_missing_program_and_killed_program_are_explained(self):
+        with self.assertRaisesRegex(reel.ReelError, "not found; install it"):
+            reel.run(["no-such-program-here"])
+        with self.assertRaisesRegex(reel.ReelError, "memory ran out"):
+            reel.run([sys.executable, "-c", "import os; os.kill(os.getpid(), 9)"])
+
+    def test_a_bug_in_reel_is_not_reported_as_a_failed_film(self):
+        code = "import runpy, sys, reel; sys.argv = ['reel', 'probe', 'x']; import pathlib; " \
+               "pathlib.Path.is_file = None; runpy.run_path(reel.__file__, run_name='__main__')"
+        p = subprocess.run([sys.executable, "-c", code], cwd=Path(reel.__file__).parent, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 3, p.stderr)
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
@@ -150,14 +163,32 @@ class Pipeline(unittest.TestCase):
         for rows, msg in cases:
             with self.subTest(msg=msg), self.assertRaisesRegex(reel.ReelError, msg):
                 reel.load_edit(self.edit("bad.csv", rows))
+        # a comma or a quote in a subtitle must not cut the text short or swallow the next row
+        for rows, msg in ((["work.mov,0,1,吸氣,吐氣"], "more values than columns"),
+                          (['work.mov,0,1,"吸氣', "work.mov,1,2,吐氣"], "double quote"),
+                          (["work.mov,0:75,1:20,"], "go up to 59")):
+            with self.subTest(msg=msg), self.assertRaisesRegex(reel.ReelError, msg):
+                reel.load_edit(self.edit("text.csv", rows))
         with self.assertRaisesRegex(reel.ReelError, "missing column"):
             reel.load_edit(self.edit("nocol.csv", ["work.mov,0"], header="source,in"))
+        with self.assertRaisesRegex(reel.ReelError, "appear twice"):
+            reel.load_edit(self.edit("twice.csv", ["work.mov,0,1,一,二"], header="source,in,out,subtitle,subtitle"))
         with self.assertRaisesRegex(reel.ReelError, "no value for out"):
             reel.load_edit(self.edit("short.csv", ["work.mov,1"]))
         big5 = self.tmp / "big5.csv"
         big5.write_bytes("source,in,out,subtitle\nwork.mov,0,1,呼吸\n".encode("cp950"))
         with self.assertRaisesRegex(reel.ReelError, "not UTF-8"):
             reel.load_edit(big5)
+
+    def test_edit_list_as_spreadsheets_write_it(self):
+        p = self.tmp / "sheet.csv"
+        p.write_bytes("\ufeff Source ,In,OUT,Note,subtitle\r\nwork.mov,0,1,,\"一,二\"\r\n,,,,\r\nwork.mov,1:01,1:02,,\r\n"
+                      .encode())
+        with self.assertRaisesRegex(reel.ReelError, r"sheet.csv:4: .*past the end"):  # the line, not the row number
+            reel.load_edit(p)
+        p.write_bytes(p.read_bytes().replace(b"1:01,1:02", b"2,3"))
+        self.assertEqual([(s["line"], s["frames"], s["subtitle"]) for s in reel.load_edit(p)],
+                         [(2, 30, "一,二"), (4, 30, "")])
 
     def test_each_end_rounds_to_its_own_frame(self):
         segs = reel.load_edit(self.edit("round.csv", ["work.mov,0.05,0.50,", "work.mov,1.0167,2.0167,"]))
@@ -173,6 +204,7 @@ class Pipeline(unittest.TestCase):
                                 "-f", "lavfi", "-i", "sine=f=440:r=48000:d=4",
                                 "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30",
                                 "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
+                                "-metadata", f"comment={reel.WORK_MARK}",
                                 "-c:a", "pcm_s16le", "-ac", "2", str(longa)], check=True)
                 info = reel.probe(longa)
                 self.assertEqual(info["needs_normalize"], [])
