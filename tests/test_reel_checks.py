@@ -53,6 +53,9 @@ class Sound(unittest.TestCase):
         (one,), gone = rc.lost_channels(talk, dead, talk, self.TALK)
         self.assertEqual((one[1], gone), (n / rc.LEVELS_PER_SEC, []))
         self.assertAlmostEqual(one[0], 5, delta=1)
+        for start in range(100, 151, 7):  # exactly 2 s, wherever it begins
+            short = talk[:start] + [rc.SILENT_DB] * 100 + talk[start + 100:]
+            self.assertEqual(len(rc.lost_channels(talk, short, talk, self.TALK)[0]), 1, start)
         one, (gone,) = rc.lost_channels(talk, talk, dead, self.TALK)
         self.assertEqual((one, gone[1]), ([], n / rc.LEVELS_PER_SEC))
 
@@ -141,7 +144,7 @@ class Subtitles(unittest.TestCase):
         for bad, word in (("這樣就好。", "full stop"), ("先吸氣，", "comma"), ("吸氣,吐氣", "half-width"),
                           ("等等...", "ellipsis"), ("１０次", "full-width digit"), ("真的嗎？！", "doubled"), ("這樣就好.", "full stop"),
                           ("體重 80,", "comma"), ("你用過 CPAP?", "half-width"), ("100%, 然後", "half-width"),
-                          ("(笑)好", "bracket")):
+                          ("(笑)好", "bracket"), ("(OSA)患者要注意", "bracket"), ("OSA (apnea) 患者", "bracket")):
             with self.subTest(text=bad):
                 self.assertIn(word, " ".join(rc.cue_style(cue(0, 1, bad))))
 

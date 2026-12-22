@@ -53,11 +53,12 @@ def quiet_spans(levels: list[float], below: float, min_len: float) -> list[tuple
 
 def lost_channels(left: list[float], right: list[float], mono: list[float],
                   speech: float) -> tuple[list[tuple[float, float]], list[tuple[float, float]]]:
-    """(times with sound on one side only, times when left and right cancel out), in steps of a second.
+    """(times with sound on one side only, times when left and right cancel out), looked at every 0.1 s.
 
     Looked at in pieces of 2 s: over a whole film, a stretch with one dead side passes for a pause.
     """
-    win, hop = 2 * LEVELS_PER_SEC, LEVELS_PER_SEC
+    hop = LEVELS_PER_SEC // 10
+    win = 2 * LEVELS_PER_SEC - hop  # so that any 2 s hold a whole window, wherever they begin
     one: list[list[int]] = []
     gone: list[list[int]] = []
     last = max(len(left) - win, 0)
@@ -293,7 +294,7 @@ _STYLE = [
     # judged by the Chinese text around the mark: 10:30, 1,000, 3:1, "Dr. Lin" and a web address are fine
     (r"[\u3000-\u9fff\uff00-\uffef]\s*[,!?;:]|[,!?;](?=\s*[\u3400-\u9fff])|:(?=[\u3400-\u9fff])"
      r"|[\u3400-\u9fff].*[!?;:]\s*$", "half-width punctuation: use ，！？；："),
-    (r"[\u3400-\u9fff」』）]\s*(?:\.(?![\dA-Za-z.])|[()])|\((?=[\u3400-\u9fff])",
+    (r"[\u3400-\u9fff」』）]\s*(?:\.(?![\dA-Za-z.])|[()])|[()](?=\s*[\u3400-\u9fff])",
      "half-width full stop or bracket: leave the stop out, use （）"),
     (r"\.{2,}|⋯|…{2,}|…\.", "ellipsis: use one …"),
     (r"[０-９]", "full-width digit: use 0-9"),

@@ -79,7 +79,7 @@ rejects_file "粗剪_v01.srt.bak" "saved copy of a subtitle file is rejected"
 
 # Names no list would hold: only kinds of file this repository is made of are let in.
 for f in "錄音.3gpp" "素材.zip" "edit.xlsx" "訪談.MOV.part" "訪談.mov.crdownload" "逐字稿.txt" "docs/逐字稿.txt" \
-         "cases (1)/案名/brief.md" "cases_bak/案名/brief.md" "案名/brief.md" "prod.env" ".env~" "tools/cookies"; do
+         "cases (1)/案名/brief.md" "cases_bak/案名/brief.md" "案名/brief.md" "brief.md" "tests/逐字稿.json" "tools/案名/note.md" "prod.env" ".env~" "tools/cookies"; do
   rejects_file "$f" "unexpected file $f is rejected"
 done
 make_copy
@@ -134,6 +134,24 @@ git -C "$dir" rm -rq cases
 git -C "$dir" commit -qm remove
 report fail "$(push_result)" "the pre-push hook stops a file deleted later"
 
+# The local origin/main may still hold a commit that was wiped from the public repository.
+git -C "$dir" fetch -q . HEAD
+git -C "$dir" update-ref refs/remotes/origin/main HEAD
+report fail "$(push_result)" "the pre-push hook does not trust an old origin/main"
+git -C "$dir" tag tree "HEAD~1^{tree}"
+if git -C "$dir" push -q origin tree >/dev/null 2>&1; then got=pass; else got=fail; fi
+report fail "$got" "the pre-push hook stops a tag on a folder instead of a commit"
+git -C "$dir" commit -qnm "take 0 of it" --allow-empty
+if git -C "$dir" push -q origin ":/take 0 of it:refs/heads/z" >/dev/null 2>&1; then got=pass; else got=fail; fi
+report fail "$got" "the pre-push hook reads a source with spaces in it"
+if git -C "$dir" push -q origin "HEAD:refs/heads/new" >/dev/null 2>&1; then got=pass; else got=fail; fi
+report fail "$got" "the pre-push hook checks a new branch"
+git -C "$dir" reset -q --hard HEAD~3
+if git -C "$dir" push -q origin "HEAD@{0}:refs/heads/new" >/dev/null 2>&1; then got=pass; else got=fail; fi
+report pass "$got" "the pre-push hook lets a clean new branch through"
+if git -C "$dir" push -q origin :new >/dev/null 2>&1; then got=pass; else got=fail; fi
+report pass "$got" "the pre-push hook lets a remote branch be deleted"
+
 # A plain "git add -A" must not pick these up at all.
 make_copy
 mkdir -p "$dir/cases/案名" "$dir/output"
@@ -170,6 +188,29 @@ git -C "$dir" rm -q "cases/案名/逐字稿.txt"
 git -C "$dir" commit -qm remove
 expect pass "file check alone misses a file deleted later"
 report fail "$(range_result)" "range check finds a file deleted later"
+# With log.showSignature, git log prints lines of gpg before the first file of a signed commit.
+cat >"$tmp/gpg" <<'FAKE'
+#!/bin/sh
+case " $* " in
+  *--verify*) echo "gpg: Good signature" >&2; echo "[GNUPG:] GOODSIG 1 test" ;;
+  *) cat >/dev/null; echo "[GNUPG:] SIG_CREATED D" >&2; printf -- '-----BEGIN PGP SIGNATURE-----\n\nx\n-----END PGP SIGNATURE-----\n' ;;
+esac
+FAKE
+chmod +x "$tmp/gpg"
+git -C "$dir" config gpg.format openpgp
+git -C "$dir" config gpg.program "$tmp/gpg"
+git -C "$dir" config log.showSignature true
+base="$(git -C "$dir" rev-parse HEAD)"
+git -C "$dir" commit -qS --allow-empty -m signed
+report pass "$(range_result)" "range check passes on clean signed commits"
+printf 'x\n' >"$dir/a.mov"
+git -C "$dir" add -f a.mov
+git -C "$dir" commit -qS -m leak
+if git -C "$dir" log --format= -1 | grep -q "Good signature"; then got=pass; else got=fail; fi
+report pass "$got" "(the test commit shows a signature)"
+report fail "$(range_result)" "range check finds the first file of a signed commit"
+git -C "$dir" rm -q a.mov
+git -C "$dir" commit -qm "remove a.mov"
 base="$(git -C "$dir" rev-parse HEAD)"
 head -c 5242881 /dev/zero >"$dir/docs/大圖.png"
 git -C "$dir" add -A

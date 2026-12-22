@@ -182,7 +182,7 @@ def describe(j: dict, path: str = "", jitter: float | None = None) -> dict:
         sar = rate((v.get("sample_aspect_ratio") or "").replace(":", "/")) or Fraction(1)
         start = float(v.get("start_time") or 0)
         info["video"] = {"codec": v.get("codec_name"), "profile": v.get("profile"),
-                         "reorder": v.get("has_b_frames"), "width": w, "height": h, "rotation": rot,
+                         "reorder": v.get("has_b_frames"), "time_base": v.get("time_base"), "width": w, "height": h, "rotation": rot,
                          "duration": round(stream_duration(v) or info["duration"], 3), "start": round(start, 3),
                          "pix_fmt": pix, "r_frame_rate": str(r_rate), "avg_frame_rate": str(avg_rate),
                          "vfr": vfr, "color_transfer": transfer, "color_primaries": primaries,
@@ -467,10 +467,10 @@ def framing_room(info: dict, zoom: float, size: tuple[int, int]) -> tuple[float,
 
 
 def same_reader(take: dict) -> tuple:
-    """Takes with the same key can be read through one input. Other sizes, containers (time bases) or H.264 profiles
-    in one list come out with the wrong size or with wrong pictures."""
+    """Takes with the same key can be read through one input. Other sizes, containers, time bases or H.264
+    profiles in one list come out with the wrong size or with wrong pictures."""
     v = take["info"]["video"]
-    return take["source"].suffix.lower(), v["width"], v["height"], v["profile"], v["reorder"]
+    return take["source"].suffix.lower(), v["width"], v["height"], v["profile"], v["reorder"], v["time_base"]
 
 
 def video_inputs(takes: list[dict], work: Path, frame: str) -> tuple[list[str], list[str], str]:
@@ -721,7 +721,7 @@ def moov_first(path: Path) -> bool:
 
 def watch(path: Path) -> dict:
     """Decode the picture once: thumbnails, black and frozen stretches, decoding errors."""
-    p = run(FF + ["-v", "level+info", *DECODE, "-i", media(path), "-map", "0:v:0", "-an", "-vf",
+    p = run(FF + ["-v", "level+info", *DECODE, "-i", media(path), "-map", "0:V:0", "-an", "-vf",
                   f"blackdetect=d=0.06:pix_th=0.10,freezedetect=n=0.001:d=0.5,scale={rc.TW}:{rc.TH}:flags=area,"
                   "format=gray", "-fps_mode", "passthrough", "-f", "rawvideo", "-"], binary=True)
     log = p.stderr.decode("utf-8", "replace")

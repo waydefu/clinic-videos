@@ -123,6 +123,19 @@ class Films(unittest.TestCase):
         r = reel.qc(out, self.good.with_suffix(".cuts.json"), size=SMALL)
         self.assertEqual(results(r)["silence_at_cuts"], "FAIL")
 
+    def test_a_cover_picture_in_front_is_not_the_film(self):
+        ffmpeg("-f", "lavfi", "-i", "color=red:s=64x64:r=1:d=1", "-frames:v", "1", self.tmp / "cover.jpg")
+        ffmpeg("-i", self.good, "-i", self.tmp / "cover.jpg", "-map", "0", "-map", "1", "-c", "copy",
+               "-disposition:v:1", "attached_pic", "-movflags", "+faststart", self.tmp / "cover.mp4")
+        data = (self.tmp / "cover.mp4").read_bytes()
+        moov, udta = data.index(b"moov") - 4, data.index(b"udta") - 4  # move the cover in front of the tracks
+        trak, size = data.index(b"trak", moov) - 4, int.from_bytes(data[udta:udta + 4], "big")
+        data = data[:trak] + data[udta:udta + size] + data[trak:udta] + data[udta + size:]
+        (self.tmp / "cover.mp4").write_bytes(data)
+        first = reel.probe(self.tmp / "cover.mp4")["video"]["codec"]
+        r = reel.qc(self.tmp / "cover.mp4", self.good.with_suffix(".cuts.json"), size=SMALL)
+        self.assertEqual((first, results(r)["frames"]), ("h264", "PASS"))
+
     def test_edit_mistakes(self):
         film = self.make_cut("twice", "w.mov,0.0,1.225,", "w.mov,3.0,4.225,", "w.mov,0.0,1.225,")
         r = self.qc(film)

@@ -24,9 +24,14 @@ err() { echo "FAIL: $*" >&2; fail=1; }
 
 # What this repository is made of. Anything else is refused, because no list of private file names is ever complete
 # (訪談.mov.crdownload, 素材.zip, edit.xlsx, "cases (1)/..."). A new kind of file is added here on purpose.
-pages='(license|\.gitignore|(.+/)?\.env\.example|[a-z-]+\.md)'
-code='(\.githooks/[a-z-]+|(\.github|governance|scripts|tests|tools)/.+\.(md|py|sh|ya?ml|json))'
+pages='(license|\.gitignore|(.+/)?\.env\.example|(readme|agents|claude|contributing|security|changelog)\.md)'
+code='(\.githooks/[a-z-]+|(\.github|governance|scripts|tests|tools)/[a-z0-9_./-]+\.(md|py|sh|ya?ml|json))'
 public='(docs|content)/(.+/)?(license|[^/]+\.(md|json|csv|srt|vtt|ass|jpe?g|png|webp|gif))'
+
+known_kind() {  # lower-case path
+  local LC_ALL=C  # byte by byte: under a Big5 locale a Chinese name is no valid text and matches nothing
+  [[ "$1" =~ ^($pages|$code|$public)$ ]]
+}
 
 check_name() {
   local low="${1,,}" shown
@@ -51,7 +56,7 @@ check_name() {
       err "subtitle or edit list tracked outside docs/ and content/: $shown (it holds what a patient said)"
       return ;;
   esac
-  [[ "$low" =~ ^($pages|$code|$public)$ ]] ||
+  known_kind "$low" ||
     err "unexpected kind of file: $shown (private files belong in cases/; a new kind is allowed in scripts/check-repo.sh)"
 }
 
@@ -69,11 +74,11 @@ check_entry() {  # mode blob path
 if [ -n "$range" ]; then
   commits="$(git rev-list --count "$range")"  # process substitution hides a failing git: a bad range stops here
   while IFS= read -r -d '' entry; do
-    case "$entry" in :*) ;; *) continue ;; esac
+    case "$entry" in :*) ;; *) err "cannot read this line of git log: $(printf '%q' "$entry")"; continue ;; esac
     IFS= read -r -d '' path
     read -r _ mode _ blob _ <<<"$entry"
     check_entry "$mode" "$blob" "$path"
-  done < <(git log -z -m --no-renames --diff-filter=AMT --raw --no-abbrev --format= "$range")
+  done < <(git log --no-show-signature -z -m --no-renames --diff-filter=AMT --raw --no-abbrev --format= "$range")
   if [ "$fail" -eq 0 ]; then echo "check-repo: PASS ($commits commits in $range)"; fi
   exit "$fail"
 fi

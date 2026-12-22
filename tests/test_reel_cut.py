@@ -59,14 +59,15 @@ class Frames(MediaCase):
             reel.normalize(raw, self.tmp / "exact.mov", crf=0)  # another H.264 profile
             make(self.tmp / "big.mp4", NUMBERS.replace("s=180x320", "s=360x640"), TONE, "-c:a", "aac", seconds=2)
             reel.normalize(self.tmp / "big.mp4", self.tmp / "big.mov")
-        for other in ("w.mkv", "exact.mov", "big.mov"):
+            ffmpeg("-i", self.tmp / "w.mkv", "-map", "0", "-c", "copy", self.tmp / "rewrapped.mov")  # another time base
+        for other in ("w.mkv", "exact.mov", "big.mov", "rewrapped.mov"):
             with self.subTest(other=other):
                 rows, want = [], []
                 for k in range(8):
                     a, n = 5 * k, 1 + k % 3
                     rows += [f"w.mov,{(100 + a) / 30:.4f},{(110 + a) / 30:.4f},", f"{other},{a / 30:.4f},{(a + n) / 30:.4f},"]
                     want += [*range(100 + a, 110 + a), *range(a, a + n)]
-                out, meta = self.cut(f"turns_{Path(other).stem}{other[-1]}", *rows)
+                out, meta = self.cut(f"turns_{other.replace('.', '_')}", *rows)
                 self.assertEqual(frame_numbers(out), want)
                 self.assertEqual(meta["frames"], len(want))
 
