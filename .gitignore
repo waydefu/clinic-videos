@@ -1,11 +1,14 @@
 # Real case material (patient footage, edit lists, outputs) never enters git.
 # No trailing slash: a link named "cases" to the phone's storage is ignored too.
 [cC][aA][sS][eE][sS]
+# ... and copies of it, such as "cases (1)" or cases_bak
+[cC][aA][sS][eE][sS][!a-zA-Z]*/
 
 # Rendered videos and intermediate renders
 [oO][uU][tT][pP][uU][tT]
 renders
 *.cuts.json
+*.srt.bak*
 
 # Media, in any capitalisation (phones write .MOV and .MP4)
 *.[mM][pP]4
@@ -15,6 +18,7 @@ renders
 *.[wW][eE][bB][mM]
 *.[aA][vV][iI]
 *.3[gG][pP]
+*.3[gG][pP][pP]
 *.[mM][tT][sS]
 *.[wW][aA][vV]
 *.[mM][pP]3

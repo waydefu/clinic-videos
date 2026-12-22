@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Stop private case material that an earlier commit already holds (made before the hook was on, or merged or
+# cherry-picked, which skips pre-commit). Once pushed it is public, even if a later commit deletes it.
+# Turned on together with pre-commit: git config core.hooksPath .githooks
+set -euo pipefail
+script="$(git rev-parse --show-toplevel)/scripts/check-repo.sh"
+base="refs/remotes/$1/main"
+if git rev-parse -q --verify "$base" >/dev/null; then base="$base.."; else base=""; fi
+while read -r _ sha _; do
+  [[ "$sha" =~ ^0+$ ]] || bash "$script" --range "$base$sha" </dev/null || {
+    echo "Not pushed. Deleting the file in a new commit is not enough: take it out of the commit that added it." >&2
+    exit 1
+  }
+done
