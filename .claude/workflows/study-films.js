@@ -3,12 +3,12 @@ export const meta = {
   description: 'Look through reference films frame by frame (reel study folders) and note how they are made',
   whenToUse: 'More than three reference films to learn from. Run `reel study` on each film first; see docs/STUDY.md.',
   phases: [
-    { title: 'Look', detail: 'at most three readers, the films shared out by number of sheets', model: 'sonnet' },
+    { title: 'Look', detail: 'three readers unless args.readers says otherwise, the films shared out by number of sheets', model: 'sonnet' },
     { title: 'Look again', detail: 'only for sheets a reader left out', model: 'sonnet' },
   ],
 }
 
-// args: {films: [{name, folder, sheets}], focus?}  folder: absolute path with study.json and sheet_01.jpg ...
+// args: {films: [{name, folder, sheets}], focus?, readers?: 1-4}  folder: absolute path with study.json and sheet_01.jpg ...
 const films = (args && args.films) || []
 if (!films.length || films.some(f => !f.name || !f.folder || !(f.sheets > 0))) {
   throw new Error('args.films must be [{name, folder, sheets}, ...]; run `reel study` on every film first')
@@ -59,7 +59,7 @@ ${list.map(f => `- ${f.name}：資料夾 ${f.folder}，先讀 study.json，再�
 - sheets_read 只列你真的打開過的圖。不要改任何檔案，不要跑 ffmpeg，不要再派代理。${args.focus ? `\n- 特別注意：${args.focus}` : ''}`
 
 // Share the films out so that every reader has about as many sheets to look at.
-const readers = Array.from({ length: Math.min(3, films.length) }, () => [])
+const readers = Array.from({ length: Math.min(films.length, Math.max(1, Math.min(4, args.readers || 3))) }, () => [])
 const load = list => list.reduce((n, f) => n + f.sheets, 0)
 for (const f of [...films].sort((a, b) => b.sheets - a.sheets)) {
   readers.sort((a, b) => load(a) - load(b))[0].push(f)

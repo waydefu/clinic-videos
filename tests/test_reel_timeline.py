@@ -230,6 +230,24 @@ class Checks(RenderCase):
                          {"same_picture", "early_text", "title_time", "medical_words", "pinned_files"})
         self.assertIsNone(self.advice(final=False)["licences"][0])
 
+    def test_text_inside_the_footage_is_checked_too(self):
+        self.brand["checks"] = {"required_text": ["results differ"], "avoid": ["cheap"]}
+        self.edit["sequence"] = [self.clip("a", 0, 3)]
+        self.edit["captions"] = {"mode": "burned_in_source", "shown": "shown.json"}
+
+        def shown(*rows):
+            (self.dir / "shown.json").write_text(json.dumps([dict(zip(("text", "start", "end"), r)) for r in rows]), encoding="utf-8")
+        shown(("results differ", 0.5, 2.6))
+        found = self.advice()
+        self.assertTrue(found["required_text"][0] and found["early_text"][0] and found["brand_avoid"][0])
+        shown(("results differ", 1.5, 2.6), ("cheap", 0, 1))
+        found = self.advice()
+        self.assertEqual((False, False), (found["required_text"][0], found["brand_avoid"][0]))
+        shown(("late", 0, 999))
+        self.refused("after the film")
+        self.edit["captions"]["mode"] = "none"
+        self.refused("goes with mode burned_in_source")
+
     def test_a_cut_in_the_middle_of_a_sound_gets_a_better_second(self):
         self.edit["sources"] = {"beep": {"path": "../beep.mov"}}  # a beep lasts from 1.50 to 1.55
         self.edit["sequence"] = [self.clip("a", 1.53, 2.9, "beep"), self.clip("b", 3.1, 4.0, "beep"),

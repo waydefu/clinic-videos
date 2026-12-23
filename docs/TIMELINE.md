@@ -38,7 +38,7 @@ python3 ../../tools/reel.py render timeline.v01.json                 # 1080×192
 | `overlays` | 否 | 疊上去的字和圖 |
 | `frame` | 否 | 這支片自己的版型：`image` 換掉品牌的版型圖；`texts` 是版型上的字（標語、療程名稱），`full` 的段落不出現 |
 | `audio` | 否 | `music`、`sfx` |
-| `captions` | 是 | `mode`：`none`、`burned_in_source`（素材本來就有字）、`generate`（加 `file`：字幕表） |
+| `captions` | 是 | `mode`：`none`、`burned_in_source`（素材本來就有字；可以加 `shown`：畫面上有哪些字的 JSON，`[{"text", "start", "end"}]`，秒數以成片計，只給檢查用）、`generate`（加 `file`：字幕表） |
 | `qc_allow` | 否 | 刻意的設計：`[{"check": "repeated_shots", "why": "片頭預告"}]`，把那項品管降成提醒 |
 
 ### `sequence`：段落

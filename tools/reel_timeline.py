@@ -150,6 +150,27 @@ class Brand:
 
 # ---------------------------------------------------------------- edit file
 
+def read_shown(path: Path, frames: int) -> list[dict]:
+    """What a drawing program wrote into its own footage: [{"text", "start", "end"}], seconds of the film."""
+    try:
+        rows = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise fail("captions.shown", f"{path.name}: {e}") from None
+    if not isinstance(rows, list):
+        raise fail("captions.shown", f"{path.name}: must be a list")
+    out = []
+    for n, r in enumerate(rows, 1):
+        where = f"{path.name} row {n}"
+        only(r, "text start end", where)
+        if not isinstance(r.get("text"), str) or not r["text"].strip():
+            raise fail(where, 'needs "text"')
+        a, b = (reel.to_frame(number(r, k, where, low=0)) for k in ("start", "end"))
+        if not a < b <= frames:
+            raise fail(where, "ends before it starts, or after the film")
+        out.append({"plain": [r["text"]], "start": a, "end": b, "where": where})
+    return out
+
+
 class Timeline:
     """The checked edit, with everything placed on whole frames of the film."""
 
@@ -198,6 +219,7 @@ class Timeline:
                 self._text(t, i["start"], i["frames"], f'item {i["id"]}', card=i["color"] if not i["src"] else None)
         self._frame(only(d.get("frame", {}), "image texts", "frame"))
         self.stickers = self._overlays(d.get("overlays", []))
+        self.shown: list[dict] = []  # text that is part of the footage: checked, never drawn
         self.cues = self._captions(d.get("captions"))
         self.music, self.sfx = self._audio(d.get("audio", {}))
 
@@ -467,7 +489,11 @@ class Timeline:
     # captions
 
     def _captions(self, d: object) -> list[dict]:
-        d = only(d, "mode file", "captions")
+        d = only(d, "mode file shown", "captions")
+        if d.get("shown"):
+            if d.get("mode") != "burned_in_source":
+                raise fail("captions", '"shown" (what is written inside the footage) goes with mode burned_in_source')
+            self.shown = read_shown(self.dir / d["shown"], self.frames)
         if d.get("mode") in ("none", "burned_in_source"):
             return []
         if d.get("mode") != "generate" or not d.get("file"):
@@ -633,7 +659,7 @@ def advise(t: Timeline, final: bool) -> list[tuple[str, bool | None, str]]:
 
     words = [*t.texts, *t.cues]
     loose = [e for e in t.texts if not e["fixed"]]  # everything but the texts of the frame
-    first = min((e["start"] for e in [*loose, *t.cues]), default=t.frames) / FPS
+    first = min((e["start"] for e in [*loose, *t.cues, *t.shown]), default=t.frames) / FPS
     out.append(("early_text", True if first <= 1 else None, f"the first text comes at {first:.1f}s"
                 + ("" if first <= 1 else "; most people start without sound, show the point in the first second")))
     quick = [f'"{"".join(e["plain"])}" {(e["end"] - e["start"]) / FPS:.1f}s' for e in loose
@@ -655,16 +681,16 @@ def advise(t: Timeline, final: bool) -> list[tuple[str, bool | None, str]]:
             t.brand.color(s["color"], name), t.brand.color(b, name))) < 3]
     out.append(("contrast", None if pale else True, f"hard to read, aim for 3 or more: {'; '.join(pale)}" if pale else
                 "letters stand out from their outline or card"))
-    risky = [f'{m} ("{"".join(e["plain"])}", {e["start"] / FPS:.1f}s)' for e in words
+    risky = [f'{m} ("{"".join(e["plain"])}", {e["start"] / FPS:.1f}s)' for e in [*words, *t.shown]
              for m in re.findall(RISKY, "".join(e["plain"]), re.I)]
     out.append(("medical_words", None if risky else True, f"check against docs/MEDICAL-ADS-TW.md: {'; '.join(risky)}" if risky
                 else "no word from the watch list (this does not mean the film is allowed)"))
-    seen = "\n".join("".join(e["plain"]) for e in words)
+    seen = "\n".join("".join(e["plain"]) for e in [*words, *t.shown])
     banned = [w for w in t.brand.avoid if w in seen]
     if t.brand.avoid:
         out.append(("brand_avoid", not banned, f"the client does not want: {', '.join(banned)}" if banned else "none found"))
     if t.brand.required:
-        shown = {w for w in t.brand.required for e in words if w in "".join(e["plain"]) and e["end"] - e["start"] >= 2 * FPS}
+        shown = {w for w in t.brand.required for e in [*words, *t.shown] if w in "".join(e["plain"]) and e["end"] - e["start"] >= 2 * FPS}
         gone = [w for w in t.brand.required if w not in shown]
         out.append(("required_text", not gone, f"missing, or on screen for less than 2 s: {', '.join(gone)}" if gone else
                     "all shown for 2 s or longer"))
