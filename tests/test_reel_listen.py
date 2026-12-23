@@ -1,4 +1,5 @@
 """The parts of `reel transcribe` and `reel relisten` that do not need the recognizer itself."""
+import contextlib
 import csv
 import tempfile
 import unittest
@@ -63,6 +64,53 @@ class Listen(unittest.TestCase):
         with mock.patch.object(rl, "listen", return_value=(spoken("你好"), [-20.0] * 50)), \
                 mock.patch.object(rl, "ask", side_effect=lambda q: {"texts": q["texts"]}):
             self.assertEqual(rl.relisten(Path("a.mp4"), None)["heard"], [{"at": 0.0, "text": "你好"}])
+
+    def table(self, *rows: str) -> Path:
+        path = self.tmp / "talk.csv"
+        path.write_text("\n".join(["src,in,out,text,style", *rows]) + "\n", encoding="utf-8")
+        return path
+
+    def hear(self, answer):
+        """Stand in for the recognizer; the sound file is 100 s of silence."""
+        raw = self.tmp / "a.f32"
+        raw.write_bytes(bytes(100 * rl.RATE * 4))
+        self.enterContext(mock.patch.object(rl, "sound_file", return_value=contextlib.nullcontext(raw)))
+        return self.enterContext(mock.patch.object(rl, "ask", side_effect=answer))
+
+    KNOWN = {"say": [(10.0, 14.0), (20.0, 24.0)], "ask": [(30.0, 34.0), (40.0, 44.0)]}
+
+    def test_voices_marks_who_speaks_and_leaves_doubtful_lines_alone(self):
+        table = self.table("a,1,3,他說的,say", "a,4,6,訪問者說的,say", "a,7,9,兩個人一起,say", "a,50,52,標題,title")
+        him, her, both = [1.0, 0.1], [0.1, 1.0], [0.7, 0.7]
+        self.hear(lambda q: {"prints": [him, him, her, her, him, her, both, her]})
+        r = rl.voices(Path("a.mov"), table, self.KNOWN, write=True)
+        self.assertEqual([x["who"] for x in r["lines"]], ["say", "ask", "unsure", "ask"])
+        self.assertEqual((r["changed"], r["bad_samples"]), (1, []))
+        with table.open(encoding="utf-8") as f:
+            self.assertEqual([x["style"] for x in csv.DictReader(f)], ["say", "ask", "say", "title"])
+
+    def test_voices_refuses_samples_that_hold_the_other_voice(self):
+        table = self.table("a,1,3,他說的,ask")
+        before = table.read_bytes()
+        him, her = [1.0, 0.1], [0.1, 1.0]
+        self.hear(lambda q: {"prints": [him, him, her, him, him]})
+        r = rl.voices(Path("a.mov"), table, self.KNOWN, write=True)
+        self.assertIn(40.0, [b["in"] for b in r["bad_samples"]])
+        self.assertEqual(table.read_bytes(), before)
+        with self.assertRaisesRegex(reel.ReelError, "at least two"):
+            rl.voices(Path("a.mov"), table, {"say": [(1.0, 5.0)], "ask": self.KNOWN["ask"]})
+        with self.assertRaisesRegex(reel.ReelError, "outside the sound"):
+            rl.voices(Path("a.mov"), table, {**self.KNOWN, "ask": [(30.0, 34.0), (200.0, 204.0)]})
+
+    def test_second_ear_lists_the_lines_the_two_models_hear_differently(self):
+        table = self.table("a,1,3,今天天氣很好,say", "a,3,5,香蕉蘋果電話,say", "a,40,42,我們去走走,say")
+        ask = self.hear(lambda q: {"chunks": [{"text": "今天天氣很好下午一起去散步"}, {"text": "我們去走走"}]}
+                        if q["op"] == "hear" else {"texts": q["texts"]})
+        r = rl.second_ear(Path("a.mov"), table)
+        self.assertEqual([(c["in"], c["out"], [x["text"] for x in c["lines"]]) for c in r["check"]], [(1, 5, ["香蕉蘋果電話"])])
+        self.assertIn("下午一起", r["check"][0]["second_ear"])
+        self.assertEqual(ask.call_args_list[0].args[0]["model"], "dialect")
+        self.assertEqual(len(ask.call_args_list[0].args[0]["chunks"]), 2)  # neighbours are heard together
 
     def test_says_how_to_install(self):
         with mock.patch.dict("os.environ", {"ASR_PYTHON": str(self.tmp / "none")}), \

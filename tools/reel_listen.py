@@ -1,4 +1,4 @@
-"""reel transcribe and reel relisten: turn speech into text on this computer.
+"""reel transcribe, voices, second-ear and relisten: turn speech into text, and tell voices apart, on this computer.
 
 The recognizer lives in its own Python environment (tools/asr/setup.py installs it); this file only needs the standard
 library. The text it gives is a draft: names, numbers and words that sound alike must be read by someone who knows the
@@ -17,6 +17,8 @@ import re
 import subprocess as sp
 import sys
 import tempfile
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import reel
@@ -67,8 +69,9 @@ def chunks(level: list[float], samples: int) -> list[list[int]]:
     return out
 
 
-def listen(path: Path) -> tuple[list[list], list[float]]:
-    """([[text, start seconds], ...], dB of every 20 ms)."""
+@contextmanager
+def sound_file(path: Path) -> Iterator[Path]:
+    """The sound as the recognizer wants it: 16 kHz, one channel, 32-bit floats."""
     if not reel.describe(reel.ffprobe(path))["audio"]:
         raise ReelError(f"{path}: no sound")
     with tempfile.TemporaryDirectory(prefix="reel-") as tmp:
@@ -76,6 +79,12 @@ def listen(path: Path) -> tuple[list[list], list[float]]:
         reel.run(FF + ["-v", "error", "-i", reel.media(path), "-vn", "-af",
                        f"{reel.IN_SYNC},aformat=channel_layouts=mono,aresample={RATE}", "-f", "f32le", "-c:a", "pcm_f32le",
                        reel.media(raw)])
+        yield raw
+
+
+def listen(path: Path) -> tuple[list[list], list[float]]:
+    """([[text, start seconds], ...], dB of every 20 ms)."""
+    with sound_file(path) as raw:
         audio = array.array("f")
         audio.frombytes(raw.read_bytes())
         if sys.byteorder == "big":
@@ -163,6 +172,95 @@ def transcribe(path: Path, out: Path, name: str | None = None, force: bool = Fal
 
 def plain(text: str) -> str:
     return re.sub(r"[^\w]|_", "", text).lower()
+
+
+def read_table(table: Path) -> list[dict]:
+    found = list(csv.DictReader(io.StringIO(reel.read_text(table))))
+    if not found or not {"in", "out", "text", "style"} <= set(found[0]):
+        raise ReelError(f"{table}: not a caption file (src,in,out,text,style)")
+    return [{**r, "a": reel.parse_time(r["in"]), "b": reel.parse_time(r["out"])} for r in found]
+
+
+def alike(a: list[float], b: list[float]) -> float:
+    size = math.sqrt(sum(x * x for x in a) * sum(y * y for y in b))
+    return sum(x * y for x, y in zip(a, b)) / size if size else 0.0
+
+
+def voices(path: Path, table: Path, known: dict[str, list[tuple[float, float]]], write: bool = False) -> dict:
+    """Who says each caption, by comparing voices with stretches where one is sure who speaks.
+
+    A caption is given to nobody ("unsure") when the two voices are almost equally like it: it is short, it holds both
+    people, or somebody laughs. `write` puts the sure ones into the style column.
+    """
+    for who, spans in known.items():
+        if len(spans) < 2 or any(b - a < 2 for a, b in spans):
+            raise ReelError(f"--{who}: give at least two stretches of 2 seconds or more, each with only that voice")
+    lines = read_table(table)
+    samples = [(who, a, b) for who, spans in known.items() for a, b in spans]
+    spans = [(a, b) for _, a, b in samples] + [(r["a"], r["b"]) for r in lines]
+    with sound_file(path) as raw:
+        end = raw.stat().st_size // 4
+        cut = [[max(0, round(a * RATE)), min(end, round(b * RATE))] for a, b in spans]
+        if any(b - a < RATE // 10 for a, b in cut):
+            raise ReelError(f"{path}: a stretch lies outside the sound or is shorter than 0.1 s")
+        prints = ask({"op": "voices", "audio": str(raw), "spans": cut})["prints"]
+
+    def model(who: str, without: int = -1) -> list[float]:
+        return [sum(c) for c in zip(*(prints[n] for n, s in enumerate(samples) if s[0] == who and n != without))]
+
+    def scores(p: list[float], n: int = -1) -> dict[str, float]:
+        return {who: round(alike(p, model(who, n)), 2) for who in known}
+
+    mixed = [{"who": who, "in": a, "out": b, **s} for n, (who, a, b) in enumerate(samples)
+             if (s := scores(prints[n], n))[who] - max(v for k, v in s.items() if k != who) < 0.12]
+    found, changed = [], 0
+    for r, p in zip(lines, prints[len(samples):]):
+        s = scores(p)
+        best, other = sorted(s, key=s.get, reverse=True)[:2]
+        who = best if s[best] - s[other] >= (0.12 if r["b"] - r["a"] >= 1 else 0.2) else "unsure"
+        found.append({"in": r["a"], "out": r["b"], "text": r["text"], "who": who, **s})
+        if write and not mixed and who != "unsure" and r["style"] in known and r["style"] != who:
+            r["style"], changed = who, changed + 1
+    if write and changed:
+        text = io.StringIO()
+        writer = csv.DictWriter(text, [k for k in lines[0] if k not in ("a", "b")], extrasaction="ignore", lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(lines)
+        table.write_text(text.getvalue(), encoding="utf-8", newline="")
+    told = ["a sample does not sound like the others of the same person, probably both speak in it: give another one"
+            + ("; nothing was written" if write else "")] if mixed else []
+    return {"captions": str(table), "changed": changed, "bad_samples": mixed, "lines": found, "warnings": told + [
+        "before a line becomes somebody's quote, look at the mouth in the picture as well"]}
+
+
+def second_ear(path: Path, table: Path, below: float = 0.6) -> dict:
+    """Let the larger model, which also knows Taiwanese, hear the same captions: where the two differ, one is wrong."""
+    lines = read_table(table)
+    groups: list[list[dict]] = []
+    for r in lines:  # with its neighbours: alone, a short line is guessed
+        if groups and r["b"] - groups[-1][0]["a"] <= 12 and r["a"] - groups[-1][-1]["b"] < 2:
+            groups[-1].append(r)
+        else:
+            groups.append([r])
+    with sound_file(path) as raw:
+        end = raw.stat().st_size // 4
+        cut = [[max(0, round((g[0]["a"] - 0.2) * RATE)), min(end, round((g[-1]["b"] + 0.3) * RATE))] for g in groups]
+        heard = [c["text"] for c in ask({"op": "hear", "model": "dialect", "audio": str(raw), "chunks": cut})["chunks"]]
+    simple = ask({"op": "convert", "to": "t2s", "texts": [r["text"] for r in lines] + heard})["texts"]
+    shown = ask({"op": "convert", "to": "s2tw", "texts": heard})["texts"]
+    first, differs = iter(simple), []
+    for g, other, text in zip(groups, simple[len(lines):], shown):
+        own = [plain(next(first)) for _ in g]
+        where = [n for n, t in enumerate(own) for _ in t]
+        hits = [0] * len(g)
+        for _, b, size in difflib.SequenceMatcher(None, plain(other), "".join(own), False).get_matching_blocks():
+            for k in range(size):
+                hits[where[b + k]] += 1
+        odd = [{"in": r["a"], "text": r["text"], "same": round(h / len(t), 2)} for r, t, h in zip(g, own, hits) if t and h / len(t) < below]
+        if odd:
+            differs.append({"in": g[0]["a"], "out": g[-1]["b"], "lines": odd, "second_ear": text})
+    return {"captions": str(table), "check": differs, "warnings": [
+        "neither model is proof: listen, or ask someone who speaks the dialect, before such a line is used or thrown away"]}
 
 
 def relisten(path: Path, srt: Path | None) -> dict:

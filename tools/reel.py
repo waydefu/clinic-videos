@@ -375,6 +375,16 @@ def parse_time(s: str) -> float:
     return h * 3600 + mnt * 60 + float(c)
 
 
+def parse_spans(texts: list[str]) -> list[tuple[float, float]]:
+    out = []
+    for text in texts:
+        a, dash, b = text.partition("-")
+        if not dash or not (span := (parse_time(a), parse_time(b)))[0] < span[1]:
+            raise ReelError(f"not a stretch of time: {text!r}; write it like 12.5-18")
+        out.append(span)
+    return out
+
+
 def to_frame(t: float) -> int:
     """Nearest frame, halves rounded up (Python's round() sends 0.5 to the even neighbour)."""
     return math.floor(t * FPS + 0.5 + 1e-9)
@@ -1081,6 +1091,16 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("-o", "--out", type=Path, required=True, help="name without ending: OUT.csv and OUT.words.json")
     w.add_argument("--src", help='name of this file in the "sources" of the edit file (default: its file name)')
     w.add_argument("--force", action="store_true", help="replace OUT.csv even if it may have been corrected")
+    v = sub.add_parser("voices", help="tell who says each caption by comparing voices, on this computer")
+    v.add_argument("video", type=Path)
+    v.add_argument("captions", type=Path, help="OUT.csv from `reel transcribe`")
+    for who, text in (("say", "the interviewee"), ("ask", "the interviewer")):
+        v.add_argument(f"--{who}", action="append", required=True, metavar="FROM-TO",
+                       help=f"seconds where only {text} speaks; at least twice")
+    v.add_argument("--write", action="store_true", help="put the sure ones into the style column of the caption file")
+    o = sub.add_parser("second-ear", help="hear the captions again with a model that knows Taiwanese, and list what differs")
+    o.add_argument("video", type=Path)
+    o.add_argument("captions", type=Path)
     a = sub.add_parser("relisten", help="recognize the finished film again and compare it with its subtitles")
     a.add_argument("video", type=Path)
     a.add_argument("--srt", type=Path, help="default: VIDEO.srt")
@@ -1089,6 +1109,10 @@ def main(argv: list[str] | None = None) -> int:
     t.add_argument("-o", "--out", type=Path, required=True)
     t.add_argument("--start", type=float, default=0.0)
     t.add_argument("--every", type=float, default=1.0, help="seconds between frames")
+    y = sub.add_parser("study", help="measure a finished film and lay out every half second, to learn how it was made")
+    y.add_argument("video", type=Path)
+    y.add_argument("-o", "--out", type=Path, required=True, help="folder for study.json and the sheets")
+    y.add_argument("--every", type=float, default=0.5, help="seconds between frames")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "probe":
@@ -1102,13 +1126,24 @@ def main(argv: list[str] | None = None) -> int:
             r = render_and_check(args)
             print(json.dumps(r, ensure_ascii=False, indent=2, allow_nan=False)) if args.json else print_report(r)
             return 0 if r["ok"] else 1
-        elif args.cmd in ("transcribe", "relisten"):
+        elif args.cmd in ("transcribe", "voices", "second-ear", "relisten"):
             sys.modules.setdefault("reel", sys.modules[__name__])
             import reel_listen
-            result = (reel_listen.transcribe(args.video, args.out, args.src, args.force) if args.cmd == "transcribe" else
-                      reel_listen.relisten(args.video, sidecar(args.srt, args.video.with_suffix(".srt"))))
+            if args.cmd == "transcribe":
+                result = reel_listen.transcribe(args.video, args.out, args.src, args.force)
+            elif args.cmd == "voices":
+                result = reel_listen.voices(args.video, args.captions, {"say": parse_spans(args.say), "ask": parse_spans(args.ask)},
+                                            args.write)
+            elif args.cmd == "second-ear":
+                result = reel_listen.second_ear(args.video, args.captions)
+            else:
+                result = reel_listen.relisten(args.video, sidecar(args.srt, args.video.with_suffix(".srt")))
         elif args.cmd == "sheet":
             result = sheet(args.video, args.out, args.start, args.every)
+        elif args.cmd == "study":
+            sys.modules.setdefault("reel", sys.modules[__name__])
+            import reel_study
+            result = reel_study.study(args.video, args.out, args.every)
         else:
             r = qc(args.video, sidecar(args.cuts, args.video.with_suffix(".cuts.json")),
                    sidecar(args.srt, args.video.with_suffix(".srt")), args.min_silence, args.silence_drop,

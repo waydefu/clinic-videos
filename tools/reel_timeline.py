@@ -869,6 +869,40 @@ def voice_bus(t: Timeline, work: Path) -> tuple[array.array, list[str]]:
     return bus, [f"{name} {x - middle:+.0f} dB" for name, x in levels if x > -60 and abs(x - middle) > 4]
 
 
+def cut_points(t: Timeline) -> list[str]:
+    """Clips that begin or end in the middle of a word although it is much quieter close by, with the better second."""
+    out = []
+    for i, after in zip(t.items, [*t.items[1:], None]):
+        if not i["audio"]:
+            continue
+        begin = i["first"] / FPS - i["audio"]["lead"] * i["speed"]
+        end = (i["first"] + i["frames"] * i["speed"]) / FPS + i["audio"]["tail"] * i["speed"]
+        start = max(0.0, begin - 0.2)
+        raw = array.array("h", reel.run(FF + ["-v", "error", "-vn", "-ss", f"{start:.4f}", "-t", f"{end + 0.2 - start:.4f}", "-i",
+                                              reel.media(i["src"]["path"]), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
+                                        binary=True).stdout)
+        if sys.byteorder == "big":
+            raw.byteswap()
+
+        def level(at: float) -> float:
+            some = raw[max(0, round((at - start - 0.015) * 16000)):round((at - start + 0.015) * 16000)]
+            return 10 * math.log10(sum(x * x for x in some) / len(some) / 32768 ** 2 + 1e-9) if len(some) else -90.0
+
+        inside = sorted(level(begin + k / 50) for k in range(max(1, int((end - begin) * 50))))
+        voice = inside[len(inside) * 17 // 20]
+        for name, at, joined in (("in", begin, i.get("joined")), ("out", end, after and after.get("joined"))):
+            here = level(at)
+            if joined or here < voice - 14:
+                continue
+            # the quietest spot, and of about equally quiet ones the nearest
+            best = min((round(at + k / 50, 2) for k in range(-8, 9) if at + k / 50 >= 0),
+                       key=lambda x: (round(level(x) / 3), abs(x - at)))
+            if level(best) < here - 6:
+                field = (i["first"] / FPS if name == "in" else (i["first"] + i["frames"] * i["speed"]) / FPS) + best - at
+                out.append(f'{i["id"]} "{name}" {field:.2f} ({here - level(best):.0f} dB quieter)')
+    return out
+
+
 def loudness(bus: array.array, work: Path) -> float:
     raw = work / "level.f32"
     write_f32(bus, raw)
@@ -1020,6 +1054,9 @@ def render(path: Path, out: Path, size: tuple[int, int] = (W, H), crf: int = 18,
     """Make the film and its .srt and .cuts.json. Returns what `reel qc` needs, plus the checks of the edit itself."""
     t = Timeline(path, pin)
     advice = advise(t, final)
+    better = cut_points(t)
+    advice.append(("cut_points", None if better else True, f"cut into a sound, quieter close by: {', '.join(better)}" if better
+                   else "no clip cuts into a word while it is quieter close by"))
     if check_only:
         return {"frames": t.frames, "advice": advice, "allow": t.allow}
     if out.suffix.lower() != ".mp4":

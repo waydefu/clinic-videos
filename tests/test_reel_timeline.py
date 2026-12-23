@@ -230,6 +230,18 @@ class Checks(RenderCase):
                          {"same_picture", "early_text", "title_time", "medical_words", "pinned_files"})
         self.assertIsNone(self.advice(final=False)["licences"][0])
 
+    def test_a_cut_in_the_middle_of_a_sound_gets_a_better_second(self):
+        self.edit["sources"] = {"beep": {"path": "../beep.mov"}}  # a beep lasts from 1.50 to 1.55
+        self.edit["sequence"] = [self.clip("a", 1.53, 2.9, "beep"), self.clip("b", 3.1, 4.0, "beep"),
+                                 self.clip("c", 4.0, 5.53, "beep")]
+        ok, text = self.advice()["cut_points"]
+        self.assertIsNone(ok)
+        self.assertRegex(text, r'a "in" 1\.(4|5[6-9]|6)')
+        self.assertRegex(text, r'c "out" 5\.(4|5[6-9]|6)')
+        self.assertNotIn("b ", text)
+        self.edit["sequence"] = [self.clip("a", 1.1, 2.9, "beep")]
+        self.assertTrue(self.advice()["cut_points"][0])
+
     def test_mistakes_in_the_captions_are_refused(self):
         for text, words in (("src,in,out,text,stlye\nnum,1,2,A,ask\n", "unknown column"),
                             ("src,in,out,text\nnum,1,3,A\nnum,2,4,B\n", "before \"A\"")):
