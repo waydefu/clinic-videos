@@ -107,6 +107,7 @@ talk,16.20,17.00,那後來怎麼會來？,ask
 | `same_picture`、`early_text`、`title_time`、`contrast` | 畫面太久沒變、第一秒沒有字、標題太短、字看不清楚 | 提醒 |
 | `medical_words` | 醫療廣告常出問題的字。**沒抓到不代表合法**，它看不到畫面和說話內容 | 提醒 |
 | `voice_level` | 某一段說話比其他段大聲或小聲 4 dB 以上 | 提醒 |
+| `soft_sentences` | 某一句比其他句小聲 7 dB 以上（同一段裡兩個人說話常見）：在那裡把片段切成兩段，各給一個 `gain_db` | 提醒 |
 
 之後接著跑 `reel qc` 的所有項目（[reel](reel.md)）。
 

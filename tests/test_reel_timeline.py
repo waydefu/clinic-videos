@@ -65,6 +65,10 @@ class RenderCase(unittest.TestCase):
         with self.assertRaisesRegex(reel.ReelError, words):
             rt.render(self.write(), self.dir / "film.mp4", SMALL, check_only=True)
 
+    def sound_advice(self):
+        """The advice that needs the finished sound: the film is really made."""
+        return {name: (ok, text) for name, ok, text in self.render()[1]["advice"]}
+
     def advice(self, **options):
         made = rt.render(self.write(), self.dir / "film.mp4", SMALL, check_only=True, **options)
         return {name: (ok, text) for name, ok, text in made["advice"]}
@@ -259,6 +263,19 @@ class Checks(RenderCase):
         self.assertNotIn("b ", text)
         self.edit["sequence"] = [self.clip("a", 1.1, 2.9, "beep")]
         self.assertTrue(self.advice()["cut_points"][0])
+
+    def test_a_sentence_much_softer_than_the_others_is_named(self):
+        self.edit["sequence"] = [self.clip("a", 0, 3), self.clip("b", 3, 4, audio={"gain_db": -12}), self.clip("c", 4, 5, audio={"mode": "mute"})]
+        self.edit["captions"] = {"mode": "burned_in_source", "shown": "shown.json"}
+        rows = [("one", 0, 1), ("two", 1, 2), ("three", 2, 3), ("soft", 3, 4), ("a card without speech", 4, 5)]
+        (self.dir / "shown.json").write_text(json.dumps([{"text": t, "start": a, "end": b} for t, a, b in rows]), encoding="utf-8")
+        ok, text = self.sound_advice()["soft_sentences"]
+        self.assertIsNone(ok)
+        self.assertRegex(text, r'3\.0s "soft" -1[123] dB')
+        for other in ("one", "two", "three", "card"):
+            self.assertNotIn(f'"{other}', text)
+        self.edit["sequence"][1]["audio"]["gain_db"] = -4
+        self.assertTrue(self.sound_advice()["soft_sentences"][0])
 
     def test_mistakes_in_the_captions_are_refused(self):
         for text, words in (("src,in,out,text,stlye\nnum,1,2,A,ask\n", "unknown column"),

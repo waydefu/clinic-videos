@@ -989,9 +989,25 @@ def duck(music: array.array, talk: list[bool], db: float) -> None:
         g = target
 
 
+def soft_sentences(t: Timeline, bus: array.array) -> list[str]:
+    """Sentences much softer than the others, inside a clip too: two people in one take are rarely equally loud.
+    Text on screen while nobody speaks is left out."""
+    levels, said = frame_levels(bus), []
+    mute = [(i["start"], i["start"] + i["frames"]) for i in t.items if not i["audio"]]
+    for e in [*t.cues, *t.shown]:
+        if any(a <= (e["start"] + e["end"]) / 2 < b for a, b in mute):
+            continue
+        part = levels[round(e["start"] / FPS * 50):round(e["end"] / FPS * 50)]
+        if part and e["end"] - e["start"] < 6 * FPS and (x := rc.speech_level(part)) > -60:
+            said.append((e["start"], x, "".join(e["plain"])))
+    middle = sorted(x for _, x, _ in said)[len(said) // 2] if said else 0
+    return [f'{a / FPS:.1f}s "{text}" {x - middle:+.0f} dB' for a, x, text in sorted(said) if x < middle - 7]
+
+
 def mix(t: Timeline, work: Path, wav: Path) -> dict:
     total = t.frames * SPF
     bus, uneven = voice_bus(t, work)
+    soft = soft_sentences(t, bus)
     voice = loudness(bus, work)
     music, used = array.array("f", bytes(8 * total)), 0
     for m in t.music:
@@ -1043,7 +1059,7 @@ def mix(t: Timeline, work: Path, wav: Path) -> dict:
         gain += reel.LOUD_I - made
     raw.unlink()
     return {"voice_lufs": voice if math.isfinite(voice) else None, "gain_db": round(gain, 2), "lufs": made,
-            "uneven": uneven}
+            "uneven": uneven, "soft": soft}
 
 
 # ---------------------------------------------------------------- render
@@ -1123,4 +1139,7 @@ def render(path: Path, out: Path, size: tuple[int, int] = (W, H), crf: int = 18,
     cuts_json.write_text(json.dumps(meta, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
     advice.append(("voice_level", None if sound["uneven"] else True, f"against the other clips: {', '.join(sound['uneven'])}; "
                    'even it out with "gain_db"' if sound["uneven"] else "all clips about as loud"))
+    if t.cues or t.shown:
+        advice.append(("soft_sentences", None if sound["soft"] else True, f"hard to hear on a phone: {', '.join(sound['soft'])}; split the clip "
+                       'there and give that part its own "gain_db"' if sound["soft"] else "no sentence much softer than the others"))
     return meta | {"advice": advice, "allow": t.allow, "srt": str(srt) if t.cues else None}

@@ -61,6 +61,11 @@ class Kit(unittest.TestCase):
             self.assertEqual([], info["needs_normalize"])
             self.assertTrue(info["made_by_normalize"])
             self.assertAlmostEqual(40 / 30, info["video"]["duration"], places=2)
+            before = out.read_bytes()
+            self.assertEqual(1, fx.redo(out, [(.9, 1.0)]))
+            self.assertEqual(["000000.mp4"], sorted(p.name for p in (Path(tmp) / "film.parts").iterdir()))
+            fx.render(scene, 0, 40, out, jobs=2)
+            self.assertEqual(before, out.read_bytes())
             fx.written(scene, 40, Path(tmp) / "shown.json", jobs=2)
             self.assertEqual([{"text": "hello", "start": .667, "end": 1.333}], json.loads((Path(tmp) / "shown.json").read_text()))
 

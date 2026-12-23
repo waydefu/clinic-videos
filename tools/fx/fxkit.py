@@ -10,6 +10,7 @@ import functools
 import json
 import math
 import os
+import shutil
 import subprocess
 import sys
 from concurrent.futures import ProcessPoolExecutor
@@ -101,8 +102,10 @@ def picture(path: str) -> np.ndarray:
 class Footage:
     """Prepared frames of one take: NNNNNN.jpg and a_NNNNNN.png (who is the person), numbered by the take's own frame."""
 
-    def __init__(self, folder: str | Path):
-        self.dir = Path(folder)
+    def __init__(self, folder: str | Path, gains: tuple[tuple[int, int, tuple[float, float, float]], ...] = ()):
+        """gains: (first frame, last frame, (blue, green, red)): a phone changes its white balance during a long take. Measure the
+        same piece of wall in every shot, and multiply until they agree."""
+        self.dir, self.gains = Path(folder), gains
         self.frame = functools.lru_cache(8)(self._frame)
         self.alpha = functools.lru_cache(8)(self._alpha)
         self.plate = functools.lru_cache(4)(self._plate)
@@ -111,7 +114,11 @@ class Footage:
         p = cv2.imread(str(self.dir / f"{n:06d}.jpg"))
         if p is None:
             raise FileNotFoundError(f"{self.dir.name}: frame {n} ({n / FPS:.2f}s) is not prepared")
-        return p.astype(np.float32) / 255
+        p = p.astype(np.float32) / 255
+        for a, b, g in self.gains:
+            if a <= n <= b:
+                p = p * (1 + (np.float32(g) - 1) * (1 - p.max(2, keepdims=True) ** 8))  # white stays white
+        return p
 
     def _alpha(self, n: int) -> np.ndarray:
         a = cv2.imread(str(self.dir / f"a_{n:06d}.png"), 0)
@@ -475,6 +482,28 @@ def render(scene, a: int, b: int, path: str | Path, size: tuple[int, int] = (W, 
     (tmp / "list.txt").unlink()
     tmp.rmdir()
     print(file=sys.stderr)
+
+
+def redo(path: str | Path, seconds: list[tuple[float, float]], piece: int = 20) -> int:
+    """After a change to a few shots: take the finished film apart again, without the pieces that show these seconds. The next
+    render() with the same `piece` draws only those. Returns how many pieces it has to draw."""
+    path, tmp = Path(path), Path(path).with_suffix(".parts")
+    n = int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                            "-of", "csv=p=0", str(path)], check=True, capture_output=True, text=True).stdout.strip().strip(","))
+    shutil.rmtree(tmp, ignore_errors=True)
+    tmp.mkdir()
+    cuts = ",".join(str(i) for i in range(piece, n, piece))
+    subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:v", "-c", "copy", "-f", "segment",
+                    *(["-segment_frames", cuts] if cuts else []), "-reset_timestamps", "1", str(tmp / "s%05d.mp4")], check=True)
+    away = 0
+    for k, f in enumerate(sorted(tmp.glob("s*.mp4"))):
+        i = k * piece
+        if any(i / FPS < b and a < (i + piece) / FPS for a, b in seconds):
+            f.unlink()
+            away += 1
+        else:
+            f.rename(tmp / f"{i:06d}.mp4")
+    return away
 
 
 def _wrote(job: tuple) -> tuple[int, list[str]]:
