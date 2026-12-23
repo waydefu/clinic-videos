@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Stop private case material that an earlier commit already holds (made before the hook was on, or merged or
+# cherry-picked, which skips pre-commit). Once pushed it is public, even if a later commit deletes it.
+# Turned on together with pre-commit: git config core.hooksPath .githooks
+set -euo pipefail
+script="$(git rev-parse --show-toplevel)/scripts/check-repo.sh"
+# Skip only what is public already. Ask the address the push goes to: the local origin/main can be out of date, or
+# belong to another address. Without an answer that is known here, every commit is checked.
+main="$(git ls-remote "$2" refs/heads/main </dev/null | cut -f1)"
+if [ -n "$main" ] && git cat-file -e "$main^{commit}" 2>/dev/null; then base="$main.."; else base=""; fi
+while IFS= read -r line; do
+  read -ra field <<<"$line"
+  sha="${field[-3]}"  # counted from the end: the first field is what the user typed and may hold spaces
+  [[ "$sha" =~ ^0+$ ]] && continue  # deletes a remote branch
+  git cat-file -e "$sha^{commit}" 2>/dev/null || { echo "Not pushed: $sha is not a commit, so it cannot be checked." >&2; exit 1; }
+  bash "$script" --range "$base$sha" </dev/null || {
+    echo "Not pushed. Deleting the file in a new commit is not enough: take it out of the commit that added it." >&2
+    exit 1
+  }
+done

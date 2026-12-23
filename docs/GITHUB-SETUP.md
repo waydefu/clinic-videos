@@ -47,5 +47,6 @@ gh api repos/waydefu/clinic-videos/rules/branches/main
 
 ## 仍然擋不住的事
 - AGENTS.md 和 PR 勾選清單只是約定。
+- 推上去的檔案當下就公開了，CI 只擋得住合併。私人檔案要在本機就擋下（`git config core.hooksPath .githooks`，每份複本開一次）；萬一推了，刪掉檔案或分支不夠，要改寫歷史並請 GitHub 清除快取。
 - PR 可以改掉自己的檢查；動到 `.github/` 或測試的 PR 要親自看。
 - 有管理權限的帳號或 AI 可以改掉規則。給 AI 的憑證不要有管理權限。

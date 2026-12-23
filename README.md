@@ -8,8 +8,9 @@
 
 | 路徑 | 放什麼 |
 | --- | --- |
-| `tools/` | 剪輯程式（`reel.py`） |
+| `tools/` | 剪輯程式（`reel.py`）與它的檢查規則（`reel_checks.py`） |
 | `scripts/` | 倉庫檢查（`check-repo.sh`） |
+| `.githooks/` | 提交前自動跑倉庫檢查 |
 | `tests/` | 測試 |
 | `content/` | 影片腳本、分鏡、字幕（目前只有授權檔） |
 | `cases/` | 各案的真實素材、剪輯表與成品，**不進 git** |
@@ -19,10 +20,11 @@
 
 ```sh
 bash scripts/check-repo.sh && bash tests/check-repo.test.sh
-python3 -m unittest tests/test_reel.py -v   # 需要 ffmpeg
+python3 -m unittest discover -s tests   # 需要 ffmpeg
+git config core.hooksPath .githooks     # 每份複本開一次：提交前、推送前自動檢查
 ```
 
-倉庫檢查會確認必要檔案齊全、範本欄位都已填寫，並擋下誤提交的影片檔、`.env`、`cases/` 裡的檔案與超過 5 MB 的檔案。
+倉庫檢查會確認必要檔案齊全、範本欄位都已填寫，並擋下誤提交的影音檔、`.env`、`cases/` 裡的檔案、`docs/` 與 `content/` 以外的圖片、字幕和剪輯表、捷徑（symlink），以及超過 5 MB 的檔案。沒見過的檔案種類（例如 `.zip`、`.xlsx`、`.txt`）一律先擋，真的需要時再加進 `scripts/check-repo.sh` 的清單。推送前和 PR 會再檢查每一個 commit，加了又刪掉的檔案也抓得到；範本欄位和必要檔案只看最後的內容。
 
 ## 授權
 

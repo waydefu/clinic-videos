@@ -17,12 +17,21 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0  # the repository check also looks at files that a PR adds in one commit and deletes in the next
       - name: Repository check
         run: bash scripts/check-repo.sh && bash tests/check-repo.test.sh
+      - name: Repository check, every commit of the pull request
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: bash scripts/check-repo.sh --range "$BASE..HEAD"
       - name: Install ffmpeg
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
       - name: reel tests
         run: |
           ffmpeg -hide_banner -version | head -1
-          ffmpeg -hide_banner -filters | grep -E ' (zscale|tonemap|loudnorm|ebur128|silencedetect|blackdetect) ' | wc -l | grep -qx 6
-          python3 -m unittest tests/test_reel.py -v
+          filters="$(ffmpeg -hide_banner -filters)"
+          for f in zscale tonemap loudnorm ebur128 blackdetect freezedetect astats ametadata acrossfade; do
+            grep -q " $f " <<<"$filters" || { echo "this ffmpeg has no $f filter"; exit 1; }
+          done
+          python3 -m unittest discover -s tests -v
