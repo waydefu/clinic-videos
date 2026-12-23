@@ -267,12 +267,12 @@ class Checks(RenderCase):
     def test_a_sentence_much_softer_than_the_others_is_named(self):
         self.edit["sequence"] = [self.clip("a", 0, 3), self.clip("b", 3, 4, audio={"gain_db": -12}), self.clip("c", 4, 5, audio={"mode": "mute"})]
         self.edit["captions"] = {"mode": "burned_in_source", "shown": "shown.json"}
-        rows = [("one", 0, 1), ("two", 1, 2), ("three", 2, 3), ("soft", 3, 4), ("a card without speech", 4, 5)]
+        rows = [("first", 0, 1), ("second", 1, 2), ("third", 2, 3), ("soft", 3, 4), ("1:1", 3, 4), ("a card without speech", 4, 5)]
         (self.dir / "shown.json").write_text(json.dumps([{"text": t, "start": a, "end": b} for t, a, b in rows]), encoding="utf-8")
         ok, text = self.sound_advice()["soft_sentences"]
         self.assertIsNone(ok)
         self.assertRegex(text, r'3\.0s "soft" -1[123] dB')
-        for other in ("one", "two", "three", "card"):
+        for other in ("first", "second", "third", "a card", "1:1"):
             self.assertNotIn(f'"{other}', text)
         self.edit["sequence"][1]["audio"]["gain_db"] = -4
         self.assertTrue(self.sound_advice()["soft_sentences"][0])

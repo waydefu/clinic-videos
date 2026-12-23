@@ -994,8 +994,9 @@ def soft_sentences(t: Timeline, bus: array.array) -> list[str]:
     Text on screen while nobody speaks is left out."""
     levels, said = frame_levels(bus), []
     mute = [(i["start"], i["start"] + i["frames"]) for i in t.items if not i["audio"]]
+    labels = [e for e in t.shown if sum(x.isalpha() for x in "".join(e["plain"])) < 4]  # a score, a name on a diagram: nobody says it
     for e in [*t.cues, *t.shown]:
-        if any(a <= (e["start"] + e["end"]) / 2 < b for a, b in mute):
+        if e in labels or any(a <= (e["start"] + e["end"]) / 2 < b for a, b in mute):
             continue
         part = levels[round(e["start"] / FPS * 50):round(e["end"] / FPS * 50)]
         if part and e["end"] - e["start"] < 6 * FPS and (x := rc.speech_level(part)) > -60:
