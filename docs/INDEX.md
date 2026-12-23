@@ -7,9 +7,12 @@
 | 安全問題怎麼報 | [SECURITY](../SECURITY.md) |
 | GitHub 設定做到哪 | [GITHUB-SETUP](GITHUB-SETUP.md) |
 | reel 怎麼用 | [reel](reel.md) |
+| 本機語音辨識、找笑聲、找接點的小工具 | [tools/asr](../tools/asr/README.md) |
 | 為什麼這樣設計、實測數字 | [DESIGN](DESIGN.md) |
 | 「做得好」的定義與出處 | [QUALITY](QUALITY.md) |
 | 從接案到交付的關卡、brief 格式 | [WORKFLOW](WORKFLOW.md) |
 | 剪輯清單檔與品牌設定的格式 | [TIMELINE](TIMELINE.md) |
+| 訪談短影音怎麼剪、對話截圖怎麼去識別化 | [INTERVIEW-REELS](INTERVIEW-REELS.md) |
+| 踩過的坑與經驗 | [PITFALLS](PITFALLS.md) |
 | 醫療廣告能放什麼、不能放什麼 | [MEDICAL-ADS-TW](MEDICAL-ADS-TW.md) |
 | 怎麼參與 | [CONTRIBUTING](../CONTRIBUTING.md) |
