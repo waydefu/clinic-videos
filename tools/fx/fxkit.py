@@ -221,11 +221,17 @@ def pad(s: np.ndarray, n: int) -> np.ndarray:
     return cv2.copyMakeBorder(s, n, n, n, n, cv2.BORDER_CONSTANT)
 
 
+def shift(a: np.ndarray, dx: float, dy: float, edge: int = cv2.BORDER_CONSTANT) -> np.ndarray:
+    """Move a picture inside its own frame. Never np.roll: what leaves at the bottom would come back in at the top."""
+    m = np.float32([[1, 0, round(dx)], [0, 1, round(dy)]])
+    return cv2.warpAffine(a, m, (a.shape[1], a.shape[0]), flags=cv2.INTER_NEAREST, borderMode=edge)
+
+
 def sticker(s: np.ndarray, line: int = 12, color: str = "#FFFFFF", shadow: float = .28, drop: int = 14) -> np.ndarray:
     """White edge and a light shadow, like a sticker."""
     s = pad(s, line * 2 + drop)
     edge = grow(s[..., 3], line)
-    dark = soft(np.roll(edge, (drop, drop // 3), (0, 1)), drop * .8) * shadow
+    dark = soft(shift(edge, drop // 3, drop), drop * .8) * shadow
     return stack(tint(dark, "#24382B"), tint(edge, color), s)
 
 
