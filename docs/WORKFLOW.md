@@ -2,7 +2,7 @@
 
 剪輯全部由代理完成；人只做四件事：確認 brief、業主選稿、審片、最後在手機上驗收。修改再多次都可以，因為代理改一版只要幾分鐘。真正要控制的是「每一輪修改都對準業主的意思」，以及「同樣的意見不用講第二次」。
 
-「做得好」的定義見 [QUALITY](QUALITY.md)；剪輯清單檔與品牌設定的格式見 [TIMELINE](TIMELINE.md)。
+代理團隊實際執行的步驟和指令見 [PRODUCER](PRODUCER.md)。「做得好」的定義見 [QUALITY](QUALITY.md)；剪輯清單檔與品牌設定的格式見 [TIMELINE](TIMELINE.md)。
 
 ## 關卡
 

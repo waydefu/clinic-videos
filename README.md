@@ -2,13 +2,15 @@
 
 用程式剪輯診所衛教與受訪短片的工具，以及這些影片的腳本與分鏡。
 
-目前有 `tools/reel.py`：素材預檢、照剪輯表粗剪成 1080×1920 直式短片、自動品管。用法見 [docs/reel.md](docs/reel.md)，設計決定與實測見 [docs/DESIGN.md](docs/DESIGN.md)。
+把素材、業主要求和往期影片交給代理團隊，代理照 [docs/PRODUCER.md](docs/PRODUCER.md) 剪到成片，人只審最後的片子。`tools/reel.py` 負責機械的部分：素材預檢、本機語音辨識、照剪輯清單檔輸出有版型、字幕、配樂的直式短片、自動品管。用法見 [docs/reel.md](docs/reel.md)，設計決定與實測見 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 目錄
 
 | 路徑 | 放什麼 |
 | --- | --- |
-| `tools/` | 剪輯程式（`reel.py`）與它的檢查規則（`reel_checks.py`） |
+| `tools/` | 剪輯程式：`reel.py`（入口）、`reel_timeline.py`（輸出成片）、`reel_listen.py`（語音）、`reel_checks.py`（檢查規則）；`asr/` 是語音辨識的安裝與零件 |
+| `templates/` | 品牌設定與剪輯清單檔的範本 |
+| `.claude/skills/` | Claude Code 的 `/clinic-film` 指令 |
 | `scripts/` | 倉庫檢查（`check-repo.sh`） |
 | `.githooks/` | 提交前自動跑倉庫檢查 |
 | `tests/` | 測試 |

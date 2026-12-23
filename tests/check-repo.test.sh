@@ -43,6 +43,8 @@ rejects_file() {  # path name
 make_copy
 expect pass "clean copy passes"
 
+rejects_file templates/client.json "a filled-in copy of a template is rejected"
+
 make_copy
 echo "name: __PROJECT__" >>"$dir/README.md"
 git -C "$dir" add README.md

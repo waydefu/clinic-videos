@@ -5,6 +5,10 @@
   reel normalize IN OUT              make the working file: CFR 30 fps, SDR Rec.709 8-bit, 48 kHz stereo
   reel cut EDIT.csv -o OUT.mp4       cut the paper edit into 1080x1920 30 fps, write OUT.srt and OUT.cuts.json
   reel qc OUT.mp4                    check delivery spec, damage, sound, cuts, picture and subtitles
+  reel render timeline.vNN.json -o OUT.mp4   make the film from an edit file and a brand file, then check it
+  reel transcribe WORK.mov -o ingest/NAME    speech to a draft caption file (needs tools/asr/setup.py once)
+  reel relisten FILM.mp4             recognize the finished film again and compare it with its subtitles
+  reel sheet FILM -o SHEET.jpg       one picture with a frame of the film every second
 
 Cuts are taken from working files only (output of `normalize`): phone footage is often VFR, rotated or HDR,
 and cut points read off such a file drift. Every segment is rounded to whole frames and the audio of each
@@ -38,12 +42,14 @@ import reel_checks as rc
 FF = ["ffmpeg", "-hide_banner", "-nostdin", "-nostats", "-y"]
 W, H, FPS = 1080, 1920, 30
 SAMPLES_PER_FRAME = 48000 // FPS
-SIZES = {"1080x1920": (1080, 1920), "1440x2560": (1440, 2560), "480x854": (480, 854)}
+SIZES = {"1080x1920": (1080, 1920), "1440x2560": (1440, 2560), "720x1280": (720, 1280), "480x854": (480, 854)}
 HDR_TRANSFERS = {"hlg": "arib-std-b67", "pq": "smpte2084"}
 UNCLEAR_TRANSFERS = {"unknown", "bt2020-10", "bt2020-12"}  # with BT.2020 colour: could be SDR, HLG or PQ
 DOVI_BASE = {1: "smpte2084", 4: "arib-std-b67"}  # Dolby Vision compatibility id -> curve of the ordinary picture
 REC709 = ["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv"]
 # Four encoder threads whatever the phone has: each one holds frames, and memory is what runs out first there.
+# From ffmpeg 8 on the encoder believes the picture's own tags, not the options above: name them on the picture too.
+TAG709 = "setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv"
 X264 = ["-c:v", "libx264", "-preset", "veryfast", "-threads", "4", "-pix_fmt", "yuv420p"]
 DECODE = ["-threads", "2"]
 # Instagram API reel limits: 25 Mbps video, 128 kbps audio, closed GOP (x264 default)
@@ -65,10 +71,10 @@ class ReelError(Exception):
     pass
 
 
-def run(cmd: list[str], binary: bool = False) -> sp.CompletedProcess:
+def run(cmd: list[str], binary: bool = False, cwd: Path | None = None) -> sp.CompletedProcess:
     text = {} if binary else {"text": True, "encoding": "utf-8", "errors": "replace"}
     try:
-        p = sp.run(cmd, capture_output=True, **text)
+        p = sp.run(cmd, capture_output=True, cwd=cwd, **text)
     except FileNotFoundError as e:
         raise ReelError(f"{cmd[0]} not found; install it, e.g. sudo apt-get install ffmpeg") from e
     if p.returncode:
@@ -341,7 +347,7 @@ def normalize(src: Path, out: Path, crf: int = 16, transfer: str | None = None, 
     tags = ["-map_metadata", "-1", "-map_metadata:s:v", "-1", "-map_metadata:s:a", "-1", "-map_chapters", "-1",
             "-metadata", f"comment={WORK_MARK}"]
     with part_file(out) as tmp:
-        log = run(FF + ["-v", "level+error"] + inputs + maps + ["-vf", vf, "-af", mend + IN_SYNC, "-fps_mode", "cfr"] +
+        log = run(FF + ["-v", "level+error"] + inputs + maps + ["-vf", f"{vf},{TAG709}", "-af", mend + IN_SYNC, "-fps_mode", "cfr"] +
                   X264 + ["-crf", str(crf), "-g", str(FPS)] + REC709 + tags +
                   ["-c:a", "pcm_s16le", "-ar", "48000", "-ac", "2", media(tmp)]).stderr
     if errors := error_lines(log):
@@ -637,7 +643,7 @@ def cut(csv_path: Path, out: Path, zoom: float = 1.0, dx: float = 0.0, dy: float
     with tempfile.TemporaryDirectory(prefix="reel-") as work, part_file(out) as tmp:
         v_args, v_parts, labels = video_inputs(takes, Path(work), framing(zoom, dx, dy, size))
         graph = ";".join(v_parts + [f"{labels}concat=n={len(v_parts)}:v=1:a=0,"  # counted again: concat takes a part of one frame for 0 s long
-                                    f"settb=1/{FPS},setpts=N,format=yuv420p[vout]", audio_graph(takes, len(v_parts))]) + tail
+                                    f"settb=1/{FPS},setpts=N,{TAG709},format=yuv420p[vout]", audio_graph(takes, len(v_parts))]) + tail
         log = run(FF + ["-v", "level+info" if loudnorm else "level+error", "-copyts"] + v_args + audio_inputs(takes) +
                   ["-filter_complex", graph, "-map", "[vout]", "-map", sound, "-r", str(FPS), "-fps_mode", "cfr"] +
                   X264 + ["-crf", str(crf), "-g", str(FPS)] + DELIVERY + REC709 +
@@ -862,7 +868,8 @@ def check_sound(r: Report, heard: dict, meta: dict | None, vdur: float, min_sile
     r.rate("channels", bad, [f"left and right differ by {side:.0f} dB"] if side > 6 and not bad else [],
            "sound on both sides")
 
-    cuts = meta["cuts"] if meta else []
+    # a film made by `render` also has cuts to cards and covers, where no two voices meet
+    cuts = meta.get("sound_cuts", meta["cuts"]) if meta else []
     quiet = rc.quiet_spans(both, speech - silence_drop, min_silence)
 
     def near(span: tuple[float, float]) -> list[float]:
@@ -945,6 +952,7 @@ def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, min_s
     else:
         r.add("sound", False, "no audio track")
     cuts = meta["cuts"] if meta else []
+    joins = meta.get("sound_cuts", cuts) if meta else []
     if srt:
         check_subtitles(r, read_text(srt), cuts, vdur)
     else:
@@ -953,7 +961,7 @@ def qc(path: Path, cuts_json: Path | None = None, srt: Path | None = None, min_s
     lo = {k: heard[k] if math.isfinite(heard[k]) else None for k in ("integrated_lufs", "true_peak_dbtp")} if a else None
     return {"file": str(path), "ok": all(c["result"] != "FAIL" for c in r.checks),
             "warnings": sum(c["result"] == "WARN" for c in r.checks), "checks": r.checks,
-            "listen_at_cuts": [round(c, 3) for c in cuts], "listen_first": [round(c, 3) for c in tight],
+            "listen_at_cuts": [round(c, 3) for c in joins], "listen_first": [round(c, 3) for c in tight],
             "not_checked": NOT_CHECKED, "loudness": lo, "black": seen["black"], "frozen": seen["frozen"]}
 
 
@@ -974,6 +982,52 @@ def sidecar(given: Path | None, default: Path) -> Path | None:
     if given and not given.is_file():
         raise ReelError(f"file not found: {given}")
     return given or (default if default.is_file() else None)
+
+
+def render_and_check(args: argparse.Namespace) -> dict:
+    sys.modules.setdefault("reel", sys.modules[__name__])  # run as a script, this file is not called "reel" yet
+    import reel_timeline as rt
+    size = SIZES["480x854" if args.preview else args.size]
+    name = args.timeline.stem + (".preview" if args.preview else "") + ".mp4"
+    out = args.out or args.timeline.parent / "out" / name
+    made = rt.render(args.timeline, out, size, args.crf, args.force, args.check, not args.preview, args.pin)
+    if args.check:
+        r = {"file": str(args.timeline), "checks": [], "listen_at_cuts": [], "not_checked": ["the film itself"]}
+    else:
+        r = qc(out, out.with_suffix(".cuts.json"), made["srt"] and Path(made["srt"]), size=size, allow=made["allow"])
+        if not made["srt"]:  # no spoken captions were asked for
+            r["checks"] = [c for c in r["checks"] if c["check"] != "subtitles"]
+        r["made"] = {k: made[k] for k in ("pieces", "pieces_made", "seconds", "sound", "warnings")}
+    own = Report(())
+    for check in made["advice"]:
+        own.add(*check)
+    r["checks"] = own.checks + r["checks"]
+    r["ok"] = all(c["result"] != "FAIL" for c in r["checks"])
+    r["warnings"] = sum(c["result"] == "WARN" for c in r["checks"])
+    if not args.check:
+        line = {"film": str(out), "sha256": made["sha256"], "timeline": args.timeline.name, "size": made["size"],
+                "timeline_sha256": made["timeline_sha256"], "brand_sha256": made["brand_sha256"], "qc_ok": r["ok"],
+                "failed": [c["check"] for c in r["checks"] if c["result"] == "FAIL"], "allowed": made["allow"]}
+        with (args.timeline.parent / "renders.jsonl").open("a", encoding="utf-8") as f:
+            f.write(json.dumps(line, ensure_ascii=False) + "\n")
+    return r
+
+
+def sheet(path: Path, out: Path, start: float = 0.0, every: float = 1.0) -> dict:
+    """Up to 40 small frames in rows of 8, so someone who can only read pictures can look through a film."""
+    if not 0.03 <= every <= 60 or start < 0:
+        raise ReelError("--every must be 0.03 to 60 seconds, --start 0 or more")
+    length = describe(ffprobe(path))["video"]
+    if not length or start >= length["duration"]:
+        raise ReelError(f"{path}: no picture at {start:g}s")
+    count = min(40, max(1, math.ceil((length["duration"] - start) / every - 1e-6)))
+    rows = math.ceil(count / 8)
+    with part_file(out) as tmp:
+        run(FF + ["-v", "error", *DECODE, "-ss", f"{start:.3f}", "-i", media(path), "-an", "-vf",
+                  f"fps=1/{every:g}:start_time=0:round=up,scale=240:-2,tile=8x{rows}:padding=6:color=white", "-frames:v", "1",
+                  "-update", "1", media(tmp)])
+    return {"output": str(out), "warnings": [], "frames": count,
+            "times": [[round(start + (r * 8 + c) * every, 2) for c in range(8) if r * 8 + c < count] for r in range(rows)]}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -1009,6 +1063,29 @@ def main(argv: list[str] | None = None) -> int:
     q.add_argument("--silence-drop", type=float, default=20.0, help="how far below the speech counts as silence, in dB")
     q.add_argument("--allow", action="append", default=[], choices=ALLOWABLE, metavar="CHECK",
                    help=f"this is intended: warn instead of fail ({', '.join(ALLOWABLE)}); repeat for more")
+    e = sub.add_parser("render", help="make a film from timeline.vNN.json and brand.json, then check it")
+    e.add_argument("timeline", type=Path)
+    e.add_argument("-o", "--out", type=Path, help="the film (default: out/TIMELINE.preview.mp4 or .mp4)")
+    e.add_argument("--size", choices=list(SIZES), default="1080x1920")
+    e.add_argument("--preview", action="store_true", help="quick look: 480x854, and missing licences only warn")
+    e.add_argument("--check", action="store_true", help="only check the edit, make nothing")
+    e.add_argument("--pin", action="store_true", help='write the "sha256" of every source into the edit file')
+    e.add_argument("--crf", type=int, default=18)
+    e.add_argument("--force", action="store_true", help="replace OUT even if it may be original footage")
+    e.add_argument("--json", action="store_true", help="print the report as JSON")
+    w = sub.add_parser("transcribe", help="write a draft caption file from speech, on this computer")
+    w.add_argument("video", type=Path)
+    w.add_argument("-o", "--out", type=Path, required=True, help="name without ending: OUT.csv and OUT.words.json")
+    w.add_argument("--src", help='name of this file in the "sources" of the edit file (default: its file name)')
+    w.add_argument("--force", action="store_true", help="replace OUT.csv even if it may have been corrected")
+    a = sub.add_parser("relisten", help="recognize the finished film again and compare it with its subtitles")
+    a.add_argument("video", type=Path)
+    a.add_argument("--srt", type=Path, help="default: VIDEO.srt")
+    t = sub.add_parser("sheet", help="one picture with a frame of the film every so many seconds")
+    t.add_argument("video", type=Path)
+    t.add_argument("-o", "--out", type=Path, required=True)
+    t.add_argument("--start", type=float, default=0.0)
+    t.add_argument("--every", type=float, default=1.0, help="seconds between frames")
     args = ap.parse_args(argv)
     try:
         if args.cmd == "probe":
@@ -1018,6 +1095,17 @@ def main(argv: list[str] | None = None) -> int:
         elif args.cmd == "cut":
             result = cut(args.edit, args.out, args.zoom, args.dx, args.dy, args.loudnorm, args.crf, SIZES[args.size],
                          args.force)
+        elif args.cmd == "render":
+            r = render_and_check(args)
+            print(json.dumps(r, ensure_ascii=False, indent=2, allow_nan=False)) if args.json else print_report(r)
+            return 0 if r["ok"] else 1
+        elif args.cmd in ("transcribe", "relisten"):
+            sys.modules.setdefault("reel", sys.modules[__name__])
+            import reel_listen
+            result = (reel_listen.transcribe(args.video, args.out, args.src, args.force) if args.cmd == "transcribe" else
+                      reel_listen.relisten(args.video, args.srt or args.video.with_suffix(".srt")))
+        elif args.cmd == "sheet":
+            result = sheet(args.video, args.out, args.start, args.every)
         else:
             r = qc(args.video, sidecar(args.cuts, args.video.with_suffix(".cuts.json")),
                    sidecar(args.srt, args.video.with_suffix(".srt")), args.min_silence, args.silence_drop,

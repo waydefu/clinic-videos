@@ -28,9 +28,11 @@ pages='(license|\.gitignore|(.+/)?\.env\.example|(readme|agents|claude|contribut
 code='(\.githooks/[a-z-]+|(\.github|governance|scripts|tests|tools)/[a-z0-9_./-]+\.(md|py|sh|ya?ml|json))'
 public='(docs|content)/(.+/)?(license|[^/]+\.(md|json|csv|srt|vtt|ass|jpe?g|png|webp|gif))'
 
+forms='(templates/(brand|timeline\.v01)\.json|\.claude/skills/clinic-film/skill\.md)'  # these files, no others
+
 known_kind() {  # lower-case path
   local LC_ALL=C  # byte by byte: under a Big5 locale a Chinese name is no valid text and matches nothing
-  [[ "$1" =~ ^($pages|$code|$public)$ ]]
+  [[ "$1" =~ ^($pages|$code|$public|$forms)$ ]]
 }
 
 check_name() {

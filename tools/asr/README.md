@@ -2,7 +2,7 @@
 
 2026-12-20／21 實際剪片時用過的小程式。上傳時只把模型位置、輸入檔和檔案起點改成參數，計算方式沒動。方法與實測見 [DESIGN](../../docs/DESIGN.md) 第 10 節。
 
-這是固定指令做好之前的零件，還不是 `reel` 的一部分。
+固定指令已經做好：逐字稿用 `reel transcribe`，成片回聽用 `reel relisten`（[PRODUCER](../../docs/PRODUCER.md)）。它們用這裡的 `worker.py`，環境用 `python3 tools/asr/setup.py` 安裝。下表其他程式是手動找接點時的零件。
 
 ## 檔案
 

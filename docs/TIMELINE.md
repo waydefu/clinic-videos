@@ -1,151 +1,113 @@
-# 剪輯清單檔與品牌設定（格式第 1 版，規格草案）
+# 剪輯清單檔與品牌設定（格式第 1 版）
 
-剪輯清單檔記下「這支片怎麼剪」：用哪些素材、哪一段、多快、蓋什麼字卡、配什麼聲音，以及每個決定的理由。輸出程式照清單檔組出 ffmpeg 指令，品管程式也照它檢查。修改影片＝改清單檔，不改程式。
+剪輯清單檔記下「這支片怎麼剪」：用哪些素材、哪一段、蓋什麼、放什麼字、配什麼聲音，以及每個決定的理由。品牌設定記下「這個客戶的東西長什麼樣」。修改影片＝改清單檔，不改程式。
 
-品牌設定記下「這個客戶的東西長什麼樣」：字型、顏色、版型、各種預設值，以及業主說過的偏好。
+`tools/reel.py render` 照這兩份檔案輸出成片並自動品管。兩者都用 JSON；範本在 [templates/](../templates/)。
 
-兩者都用 JSON：Python 標準函式庫就能讀，和 `reel.py` 一樣不需要額外套件；也方便比對兩個版本差在哪。
+```sh
+python3 tools/reel.py render timeline.v01.json --check --pin   # 只檢查；順便把素材指紋寫進清單檔
+python3 tools/reel.py render timeline.v01.json --preview       # 480×854 預覽，放 out/
+python3 tools/reel.py render timeline.v01.json                 # 1080×1920 定稿；--size 1440x2560 出 2K
+```
 
-**狀態**：本文件是規格，輸出程式還沒照它實作。`reel cut` 目前讀的是較簡單的 CSV 剪輯表（[reel](reel.md)）；除了每段的字幕文字（見文末「還沒決定的」），CSV 能表達的，清單檔都能表達。
+每段畫面先各自做成小檔，留在 `work/pieces/`；下一版只重做有改的畫面，所以只改字、改聲音很快。這個資料夾可以隨時刪掉。每次輸出會在 `renders.jsonl` 加一行：哪一版清單檔、品牌設定的指紋、成片指紋、品管結果。
 
-## 時間怎麼寫
+## 座標與時間
 
-- **素材時間**：`in`、`out` 寫素材本身的秒數（就是語音辨識給的時間），輸出時對齊到素材的整數格。
-- **成片時間**：字卡、配樂、音效要放在成片的哪裡，用「錨點」指定：`{"item": "<段落 id>", "at": 1.2}` 表示「那一段開始後 1.2 秒（成片時間）」。前面的段落變長變短時，錨在後面段落上的東西會跟著移動，不必重算。
-- `at` 可以是負數，表示在那一段開始之前，例如讓配樂提早一點進來。
-- 也可以直接寫成片的秒數（數字），只建議用在片頭。
+- 位置和大小一律以 **1080×1920** 為準，輸出別的尺寸時自動換算。`x`、`y` 是字或圖的**中心點**。
+- `in`、`out`、`cover.over` 是**素材**的秒數（語音辨識給的就是這個），對齊到整數格。
+- `at` 是**成片**的位置：`{"item": "段落 id", "at": 1.2}` 是那一段開始後 1.2 秒，前面變長變短時會跟著移動；直接寫數字是成片的秒數，只建議用在片頭。
 
 ## 剪輯清單檔：`timeline.vNN.json`
 
-```json
-{
-  "format": "clinic-videos/timeline@1",
-  "case": "example",
-  "version": 3,
-  "parent": 2,
-  "changes": [
-    {"feedback": "F04", "what": "問句卡後面改接去背畫面，原本接的回答片段拿掉"}
-  ],
-  "brief": "brief.md",
-  "brand": "../_brands/example/brand.json",
-  "output": {"fps": 30, "speed": 1.25, "loudness_lufs": -15, "true_peak_dbtp": -1.5},
-  "sources": {
-    "film":  {"path": "work/interview.mov", "sha256": "…"},
-    "photo": {"path": "stills/hold.png",    "sha256": "…", "made_by": "stills/make_hold.py"},
-    "pop":   {"path": "../_brands/example/assets/pop.wav", "sha256": "…"}
-  },
-  "sequence": [
-    {"id": "q", "section": "hook", "type": "card", "component": "question_card",
-     "frames": 60, "params": {"text": "真的有差嗎？"},
-     "why": "業主選的鉤子方案 B（F02）"},
-    {"id": "pose", "section": "hook", "type": "clip", "src": "film", "in": 6.10, "out": 8.10,
-     "speed": 1.0, "audio": {"mode": "follow", "fade_in": 0.067, "fade_out": 0.15},
-     "why": "原片的去背畫面；這段只有配樂、沒有字幕，原速播放"},
-    {"id": "b1", "section": "body", "type": "clip", "src": "film", "in": 0.0, "out": 5.033,
-     "why": "開頭自我介紹；5.06 起是笑聲，剪在笑聲前唯一的無聲處"},
-    {"id": "b2", "section": "body", "type": "clip", "src": "film", "in": 8.4, "out": 86.1,
-     "audio": {"mode": "follow", "fade_in": 0.067},
-     "why": "訪談主體"},
-    {"id": "b3", "section": "body", "type": "clip", "src": "film", "in": 86.1, "out": 90.4,
-     "fit": 1.253, "audio": {"mode": "cut", "crossfade_next": 0.12},
-     "why": "對話截圖捲動太慢，畫面壓到成片約 1.25 秒；聲音不變速，直接接下一段"},
-    {"id": "b4", "section": "cta", "type": "clip", "src": "film", "in": 90.4, "out": 97.0,
-     "why": "片尾卡"}
-  ],
-  "cover": [
-    {"src": "photo", "over": {"item": "b1", "from": 3.067, "to": 5.033},
-     "why": "原本這裡是去背畫面，已搬到片頭；聲音照舊"}
-  ],
-  "overlays": [],
-  "audio": {
-    "music": [
-      {"src": "film", "in": 6.3, "out": 6.9, "at": {"item": "b1", "at": -0.08},
-       "gain_db": 3, "fade_in": 0.12, "fade_out": 0.15,
-       "why": "片頭接正片的地方墊一小段原片配樂，避免聲音斷掉"}
-    ],
-    "sfx": [
-      {"src": "pop", "at": {"item": "q", "at": 0.15}}
-    ]
-  },
-  "captions": {"mode": "burned_in_source"}
-}
-```
-
-### 欄位
+欄位拼錯會直接報錯，不會默默略過。任何物件都可以加 `note`。
 
 | 欄位 | 必填 | 意思 |
 | --- | --- | --- |
-| `format` | 是 | 固定 `clinic-videos/timeline@1`；格式改版時換版號 |
-| `version`、`parent` | 是 | 這一版的編號與它改自哪一版；檔名的 `vNN` 要和 `version` 相同 |
-| `changes` | 第 2 版起必填 | 這一版處理了哪幾則業主意見（編號對應 brief 的修改紀錄） |
-| `output.speed` | 否 | 全片速度，預設 1.0；變速不變調。單一段落可以用 `speed` 覆寫 |
-| `sources` | 是 | 這一案用到的每個檔案；`sha256` 讓輸出紀錄追得到素材，素材被換掉時清單檔檢查會擋下。由程式加工出來的圖或聲音，用 `made_by` 寫明是哪支程式做的 |
-| `sequence` | 是 | 畫面的主線，依序播放。每一段都要有 `id`、`section`（`hook`／`body`／`cta`）與 `why` |
-| `cover` | 否 | 畫面蓋過去、聲音照舊：用來放輔助畫面蓋跳接，或換掉某一段的畫面 |
-| `overlays` | 否 | 疊在畫面上的字卡、貼紙、標示；`component` 指元件，參數放 `params` |
-| `audio.music`、`audio.sfx` | 否 | 配樂與音效。`duck_db` 不寫就用品牌設定的預設 |
-| `captions.mode` | 是 | `none`、`burned_in_source`（素材本來就有字）、`generate`（由逐字稿產生，樣式照品牌設定） |
+| `format` | 是 | 固定 `clinic-videos/timeline@1` |
+| `version` | 是 | 要和檔名的 `vNN` 相同。同一案做另一個開頭時，檔名寫 `timeline.hookB.v01.json` |
+| `changes` | 第 2 版起 | 這一版處理了哪幾則意見 |
+| `case`、`parent`、`brief` | 否 | 只給人看 |
+| `brand` | 是 | `brand.json` 的路徑 |
+| `output` | 否 | `use`：`organic`（預設）、`meta_ads`、`youtube_ads`，決定安全區；`speed`：全片速度 0.5–2；`min_sec`、`max_sec`：允許的長度 |
+| `sources` | 是 | 每個檔案的 `path`、`sha256`、`license`、`made_by`。影片要是 `reel normalize` 做的工作檔；指紋不符就不輸出 |
+| `sequence` | 是 | 畫面主線，第一段要是 `hook` |
+| `cover` | 否 | 換掉一段畫面、聲音照舊 |
+| `overlays` | 否 | 疊上去的字和圖 |
+| `frame` | 否 | 這支片自己的版型：`image` 換掉品牌的版型圖；`texts` 是版型上的字（標語、療程名稱），`full` 的段落不出現 |
+| `audio` | 否 | `music`、`sfx` |
+| `captions` | 是 | `mode`：`none`、`burned_in_source`（素材本來就有字）、`generate`（加 `file`：字幕表） |
+| `qc_allow` | 否 | 刻意的設計：`[{"check": "repeated_shots", "why": "片頭預告"}]`，把那項品管降成提醒 |
 
-### 段落的種類
+### `sequence`：段落
 
-| `type` | 用途 | 長度怎麼定 |
-| --- | --- | --- |
-| `clip` | 素材裡的一段 | `in`～`out`，除以速度；或用 `fit` 直接指定成片秒數（已經是成片的長度，不再除以全片速度） |
-| `card` | 程式產生的畫面，例如問句卡、片尾卡 | `frames`（成片格數），不受全片速度影響 |
-| `still` | 一張圖片 | `frames` |
+每段都要有 `id`、`section`（`hook`、`body`、`cta`）、`type`、`why`。`full: true` 表示不套版型，例如片尾卡。
 
-`clip` 的 `audio.mode`：`follow`（聲音跟著畫面變速，預設）、`cut`（聲音不變速，長度不夠就截掉，接下一段時交叉淡化）、`mute`。`audio.lead` 讓聲音比畫面早開始（J-cut），`audio.tail` 讓聲音延後結束（L-cut），單位都是秒。
+| `type` | 欄位 |
+| --- | --- |
+| `clip` | `src`、`in`、`out`；`speed`（蓋過全片速度）；`framing`；`audio` |
+| `card` | `sec` 或 `frames`；`background`（顏色）或 `image`；`texts` |
+| `still` | `src`、`sec` 或 `frames`；`framing`；`texts` |
 
-輸出的最後一步一律是兩趟響度校正，目標取 `output.loudness_lufs` 與 `output.true_peak_dbtp`（[DESIGN](DESIGN.md) §6）。
+- `framing`：`zoom`（1 以上）、`dx`、`dy`（畫面寬高的比例，正數往右、往下看）、`push`（這一段裡慢慢再推近多少，0.08 是 8%）。
+- `audio`：`mode`（`follow` 或 `mute`）、`gain_db`、`lead`（聲音比畫面早幾秒進來，J-cut）、`tail`（晚幾秒結束，L-cut）。
+- **接續的段落**：後一段的 `src` 相同、`in` 等於前一段的 `out`、速度也相同，就視為同一段話：聲音不斷、不掉格。用這個方法換框，不必動聲音。
+- 其他剪點的聲音固定交叉淡化 2 格。
 
-段落之間預設直接切；`transition_in` 可指定 `{"type": "xfade", "sec": 0.3}`。不論哪一種切法，聲音一律至少做 2 格（0.067 秒）淡變（[QUALITY](QUALITY.md) §1）。
+### `cover`、`overlays`、`texts`
 
-## 清單檔檢查
+- `cover`：`src`（影片或圖）、`in`（影片從哪裡開始）、`over: {"item", "from", "to"}`（被蓋段落的素材秒數）、`framing`、`why`。
+- `overlays` 的字：`type: "text"`、`text`、`style`、`at`、`sec`、`why`；可加 `x`、`y`、`vertical`（直排）、`reveal`（每隔幾秒出一個字）。圖：`type: "image"`、`src`、`at`、`sec`、`x`、`y`、`width`、`why`。
+- `card`、`still`、`frame` 的 `texts`：`text`、`style`，可加 `x`、`y`、`vertical`、`reveal`、`from`、`sec`。
+- 文字裡 `｜` 是換行，`*重點*` 會換成品牌的 `key` 樣式。
 
-輸出前先檢查清單檔，不合格就不輸出：
+### `audio`
 
-1. `format` 版號認得；`version` 與檔名一致；第 2 版起有 `changes`。
-2. 每個 `sources` 檔案存在，`sha256` 相符。
-3. 每段的 `in`、`out` 在素材長度之內，`in` < `out`；`id` 不重複。
-4. 每段都有 `why`；`section` 只能是 `hook`、`body`、`cta`。
-5. 錨點指到存在的段落；`cover` 的時間在那一段的素材範圍內。
-6. 配樂和字型在 brief 的授權表裡登記過。
-7. 字卡與疊字的位置在安全區內（安全區依 brief 的「用途」選）。
-8. 算出的總長度符合 brief；前 3 秒內有 `hook` 段落。
+- `music`：`src`、`in`、`at`、`until`、`gain_db`、`fade_in`、`fade_out`、`loop`。大小是**相對於人聲**自動算的：品牌設定的 `music_below_db`，有人說話時再低 `duck_db`；`gain_db` 是這一首的微調。音樂不夠長又沒有 `loop` 會報錯。
+- `sfx`：`src`、`at`、`gain_db`、`sec`（最多用幾秒）。
+- 整支片最後調到 −15 LUFS，峰值不超過 −1 dBTP，不必自己設定。
+
+### 字幕表（CSV）
+
+```csv
+src,in,out,text,style
+talk,12.40,14.10,那時候半夜常常醒來,say
+talk,14.10,15.90,其實*口乾*也很困擾,say
+talk,16.20,17.00,那後來怎麼會來？,ask
+```
+
+時間是**素材**的秒數，所以段落搬動、變速、重剪時，字幕自動跟著走，不必改這張表。`reel transcribe` 會產生草稿。`style` 是品牌設定的文字樣式：`say` 受訪者、`ask` 訪問者、`key` 整句重點。輸出時會同時寫一份 `.srt`。
 
 ## 品牌設定：`brand.json`
 
-```json
-{
-  "format": "clinic-videos/brand@1",
-  "name": "example",
-  "fonts": {
-    "title":   {"path": "assets/fonts/title.ttf", "license": "SIL OFL 1.1"},
-    "caption": {"path": "assets/fonts/caption.ttf", "license": "SIL OFL 1.1"}
-  },
-  "colors": {"bg": "#C3D1B4", "text": "#FFFFFF", "outline": "#68A091"},
-  "frame": {"image": "assets/frame_2k.png", "content": [0, 236, 1440, 1801]},
-  "safe_zone": {"ads": "meta_reels_ads", "organic": "meta_reels_ads"},
-  "captions": {"font": "caption", "size_px_1080": 68, "color": "text", "outline": "outline", "max_chars": 14},
-  "motion":   {"text_in_frames": 12, "stagger_sec": 0.2, "pop_scale": 1.25, "pop_sec": 0.1, "ease": "ease-out"},
-  "audio":    {"cut_fade_frames": 2, "jl_sec": 0.5, "duck_db": 3, "music_peak_dbfs": -18, "bed_peak_dbfs": -20},
-  "components": {
-    "question_card": {"bg": "bg", "font": "title", "layout": "vertical", "size_px_1440": 215, "step_px_1440": 290}
-  },
-  "rules": [
-    {"date": "2026-12-21", "said": "字不要太大，顏色不要太深", "change": "question_card 字級下修、描邊改淡色"}
-  ]
-}
-```
+路徑相對於 `brand.json` 所在的資料夾。
 
-- 顏色、字型在元件裡用名字引用，換品牌時只改上半部。
-- `frame.content` 是版型裡可以放畫面的區域（x、y、寬、高，以 1440×2560 為準）。
-- `safe_zone` 依用途選規則；有官方數字的是 Meta Reels 廣告和 YouTube 直式廣告（[QUALITY](QUALITY.md) §1），一般貼文先用 Meta 那一組。
-- `rules` 是業主說過的風格偏好，附日期與原話；改設定時一併記下，之後的案子自動套用。
-- 預設值的來源見 [QUALITY](QUALITY.md) 的「品牌設定可調的項目」。
+| 欄位 | 意思 |
+| --- | --- |
+| `colors` | 名字對應 `#RRGGBB`；其他地方可以寫名字 |
+| `fonts` | 每個字型的 `path` 與 `license`。要用固定字重的字型檔，不收可變字型（variable font） |
+| `text` | 文字樣式：`font`、`size`（字的高度，px）、`color`、`outline`、`outline_px`、`box`（底色）、`italic`、`x`、`y`、`y_ads`（投廣告時的位置）、`fade`（秒）、`max_width`。字幕用 `say`、`ask`，行內重點用 `key` |
+| `frame` | `image`：1080×1920、中間透明的 PNG；`content`：畫面放在哪裡 `[x, y, 寬, 高]`；`background`：底色 |
+| `audio` | `music_below_db`（預設 16）、`duck_db`（3）、`highpass_hz`（0＝不用） |
+| `checks` | `max_same_picture_sec`：同一個鏡頭同一個框最多幾秒（6）；`required_text`：一定要出現 2 秒以上的字；`avoid`：業主不要的字 |
+| `rules` | 業主說過的偏好：日期、原話、改了什麼。只給人和代理看 |
 
-## 還沒決定的
+## 檢查
 
-- 元件庫（`question_card` 這類）的介面：每個元件吃哪些參數、輸出逐格圖片還是由 ffmpeg 直接畫。
-- 一支片做好幾個鉤子版本時，是複製整份清單檔，還是在清單檔裡列出替換規則。
-- 由逐字稿產生字幕時，斷句的規則；以及人工改過的字幕文字放在清單檔的哪裡（CSV 是每列一個 `subtitle`）。
+直接拒絕輸出：欄位錯、檔案不在或指紋不符、時間超出素材、少了 `why`、字型沒有那個字、字超出安全區或樣式的寬度。
+
+列在報告裡：
+
+| 名稱 | 看什麼 | 結果 |
+| --- | --- | --- |
+| `length`、`text_overlap`、`required_text`、`brand_avoid` | 長度、字疊字、必要文字、業主不要的字 | 不合格 |
+| `licences` | 字型和音樂沒寫授權 | 定稿不合格，預覽提醒 |
+| `same_picture`、`early_text`、`title_time`、`contrast` | 畫面太久沒變、第一秒沒有字、標題太短、字看不清楚 | 提醒 |
+| `medical_words` | 醫療廣告常出問題的字。**沒抓到不代表合法**，它看不到畫面和說話內容 | 提醒 |
+| `voice_level` | 某一段說話比其他段大聲或小聲 4 dB 以上 | 提醒 |
+
+之後接著跑 `reel qc` 的所有項目（[reel](reel.md)）。
+
+## 還沒有的
+
+轉場只有直接切；沒有去背、貼紙動畫、逐字變色字幕、調色。需要去背定格時，先做成圖片當 `still`。

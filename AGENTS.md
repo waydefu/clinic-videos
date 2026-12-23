@@ -4,6 +4,7 @@ clinic-videos（診所影片）：用程式產生診所衛教與介紹短片，�
 
 ## 從哪裡開始
 - 文件索引：[docs/INDEX.md](docs/INDEX.md)
+- 要做一支片：[docs/PRODUCER.md](docs/PRODUCER.md)（Claude Code 可用 `/clinic-film cases/案名`）
 - 主要程式：`tools/reel.py`（用法 [docs/reel.md](docs/reel.md)，設計 [docs/DESIGN.md](docs/DESIGN.md)）
 - 測試指令：`bash scripts/check-repo.sh && bash tests/check-repo.test.sh && python3 -m unittest discover -s tests`
 

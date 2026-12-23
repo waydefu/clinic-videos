@@ -1,0 +1,21 @@
+{
+  "format": "clinic-videos/brand@1",
+  "name": "範本",
+  "colors": {"card": "#E3ECF2", "white": "#FFFFFF", "ink": "#1F2F3A", "accent": "#FFE9B8", "ask": "#2C5D73", "brown": "#3A2200"},
+  "fonts": {
+    "bold": {"path": "assets/fonts/NotoSansTC-Bold.otf", "license": "SIL OFL 1.1"},
+    "black": {"path": "assets/fonts/NotoSansTC-Black.otf", "license": "SIL OFL 1.1"}
+  },
+  "frame": {"content": [0, 0, 1080, 1920], "background": "card", "note": "有版型時加 image：1080×1920、中間挖空的 PNG，content 寫挖空的位置"},
+  "text": {
+    "say": {"font": "bold", "size": 66, "color": "white", "outline": "ink", "outline_px": 5, "y": 1330, "y_ads": 1180},
+    "ask": {"font": "bold", "size": 60, "color": "white", "outline": "ask", "outline_px": 7, "y": 1330, "y_ads": 1180},
+    "key": {"font": "black", "size": 76, "color": "accent", "outline": "brown", "outline_px": 6, "y": 1330, "y_ads": 1180},
+    "hook": {"font": "black", "size": 112, "color": "white", "outline": "ink", "outline_px": 9, "y": 620, "y_ads": 520},
+    "card": {"font": "black", "size": 84, "color": "ink", "y": 800, "y_ads": 720, "fade": 0.15},
+    "small": {"font": "bold", "size": 42, "color": "ink", "y": 1200, "y_ads": 1180}
+  },
+  "audio": {"music_below_db": 16, "duck_db": 3},
+  "checks": {"max_same_picture_sec": 6, "required_text": ["個案經驗", "效果因人而異"], "avoid": []},
+  "rules": []
+}

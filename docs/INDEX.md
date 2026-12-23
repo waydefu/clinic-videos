@@ -6,6 +6,7 @@
 | AI 與協作規則 | [AGENTS](../AGENTS.md) |
 | 安全問題怎麼報 | [SECURITY](../SECURITY.md) |
 | GitHub 設定做到哪 | [GITHUB-SETUP](GITHUB-SETUP.md) |
+| **從素材做到成片的步驟（代理團隊照這份做）** | [PRODUCER](PRODUCER.md) |
 | reel 怎麼用 | [reel](reel.md) |
 | 本機語音辨識、找笑聲、找接點的小工具 | [tools/asr](../tools/asr/README.md) |
 | 為什麼這樣設計、實測數字 | [DESIGN](DESIGN.md) |
