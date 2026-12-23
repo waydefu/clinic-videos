@@ -165,8 +165,13 @@ def plain(text: str) -> str:
     return re.sub(r"[^\w]|_", "", text).lower()
 
 
-def relisten(path: Path, srt: Path) -> dict:
-    """Recognize the finished film again and compare it with its subtitles."""
+def relisten(path: Path, srt: Path | None) -> dict:
+    """Recognize the finished film again and compare it with its subtitles, if it has any."""
+    if srt is None:
+        found = rows(*listen(path))
+        texts = ask({"op": "convert", "to": "s2tw", "texts": [t for *_, t in found]})["texts"]
+        return {"film": str(path), "heard": [{"at": round(a, 2), "text": t} for (a, *_), t in zip(found, texts)],
+                "warnings": ["no .srt next to the film: compare these lines with the words in the picture yourself"]}
     cues = []
     for block in re.split(r"\n\s*\n", reel.read_text(srt).replace("\r\n", "\n").strip()):
         lines = block.split("\n")

@@ -30,6 +30,8 @@ python3 tools/asr/setup.py          # 語音辨識，全部在本機跑
 
 ## 3. 步驟
 
+這一節的指令都**在案子資料夾裡**執行（`cd cases/案名`）。
+
 ### 3.1 接案
 
 案子資料夾照 [WORKFLOW](WORKFLOW.md) 的樣子建，原始檔放 `src/`，只讀不改。寫 `brief.md`（格式在同一份文件）。以下幾樣缺了才問使用者，一次問完：用途（貼文或投廣告）、受訪者的書面同意、療程正式名稱、有沒有可用的音樂、不能提的事。
@@ -37,9 +39,9 @@ python3 tools/asr/setup.py          # 語音辨識，全部在本機跑
 ### 3.2 素材整理
 
 ```sh
-python3 tools/reel.py normalize src/A.mov work/a.mov
-python3 tools/reel.py transcribe work/a.mov -o ingest/a
-python3 tools/reel.py sheet work/a.mov -o ingest/a_1.jpg --every 2     # 一張最多 40 格，長片用 --start 接著做
+python3 ../../tools/reel.py normalize src/A.mov work/a.mov
+python3 ../../tools/reel.py transcribe work/a.mov -o ingest/a
+python3 ../../tools/reel.py sheet work/a.mov -o ingest/a_1.jpg --every 2     # 一張最多 40 格，長片用 --start 接著做
 ```
 
 交給素材整理的代理時，要它回報：
@@ -71,10 +73,10 @@ python3 tools/reel.py sheet work/a.mov -o ingest/a_1.jpg --every 2     # 一張�
 照 [TIMELINE](TIMELINE.md) 寫 `timeline.v01.json`（從 [範本](../templates/timeline.v01.json) 改）和 `captions.csv`，然後：
 
 ```sh
-python3 tools/reel.py render timeline.v01.json --check --pin
-python3 tools/reel.py render timeline.v01.json --preview
-python3 tools/reel.py sheet out/timeline.v01.preview.mp4 -o review/v01.jpg --every 1.5
-python3 tools/reel.py relisten out/timeline.v01.preview.mp4
+python3 ../../tools/reel.py render timeline.v01.json --check --pin
+python3 ../../tools/reel.py render timeline.v01.json --preview
+python3 ../../tools/reel.py sheet out/timeline.v01.preview.mp4 -o review/v01.jpg --every 1.5
+python3 ../../tools/reel.py relisten out/timeline.v01.preview.mp4
 ```
 
 自己先看過總覽圖，再處理每一個 FAIL 和 WARN。`relisten` 標出的秒數，通常是剪掉半個字、字幕打錯，或漏了字幕。
@@ -109,8 +111,8 @@ python3 tools/reel.py relisten out/timeline.v01.preview.mp4
 ### 3.6 交付
 
 ```sh
-python3 tools/reel.py render timeline.v02.json
-python3 tools/reel.py relisten out/timeline.v02.mp4
+python3 ../../tools/reel.py render timeline.v02.json
+python3 ../../tools/reel.py relisten out/timeline.v02.mp4
 ```
 
 交給使用者的東西：

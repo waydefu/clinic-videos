@@ -1,4 +1,5 @@
 """Does `reel render` make the film the edit file asks for? Measured on the finished film."""
+import array
 import json
 import math
 import shutil
@@ -156,6 +157,32 @@ class Sound(RenderCase):
         self.assertAlmostEqual(level(440, 1) - level(300, 1), 26, delta=3)  # 20 below, and 6 more while speaking
         self.assertAlmostEqual(level(300, 5.5) - level(300, 1), 6, delta=1.5)
 
+    def loud(self, film, start, sec=0.5):
+        x = array.array("h", ffmpeg("-ss", start, "-t", sec, "-i", film, "-map", "0:a:0", "-ac", "1", "-f", "s16le", "-"))
+        return math.sqrt(sum(v * v for v in x) / len(x))
+
+    def test_music_is_heard_when_nobody_speaks(self):
+        self.edit["sources"]["m"] = {"path": "../music.wav"}
+        self.edit["sequence"] = [self.clip("a", 0, 4, audio={"mode": "mute"})]
+        self.edit["audio"] = {"music": [{"src": "m", "loop": True, "fade_in": 0}], "sfx": [{"src": "m", "at": 2, "sec": 0.2}]}
+        film, _ = self.render()
+        self.assertGreater(self.loud(film, 0.5), 1000)
+        self.edit["audio"] = {}
+        with self.assertRaisesRegex(reel.ReelError, "no sound at all"):
+            self.render()
+
+    def test_a_change_of_level_inside_one_take_is_smooth(self):
+        self.edit["sequence"] = [self.clip("a", 0, 2), self.clip("b", 2, 4, audio={"gain_db": 1})]
+        film, _ = self.render()
+        self.assertAlmostEqual(self.loud(film, 1.95, 0.1) / self.loud(film, 1.2), 1.06, delta=0.05)
+
+    def test_words_heard_early_have_their_caption(self):
+        self.edit["sequence"] = [self.clip("a", 0, 2), self.clip("b", 3.5, 6, audio={"lead": 1})]
+        self.edit["captions"] = {"mode": "generate", "file": "c.csv"}
+        (self.dir / "c.csv").write_text("src,in,out,text\nnum,2.5,4,LEAD\n", encoding="utf-8")
+        cue, = rt.Timeline(self.write()).cues
+        self.assertEqual((cue["start"], cue["end"]), (30, 75))
+
     def test_music_that_is_too_short_is_refused(self):
         self.edit["sources"]["m"] = {"path": "../music.wav"}
         self.edit["sequence"] = [self.clip("a", 0, 6)]
@@ -173,6 +200,10 @@ class Checks(RenderCase):
                 (lambda e: e["sources"]["num"].update(sha256="0" * 64), "not the file this edit was made with"),
                 (lambda e: e["sources"]["num"].update(path="../num_raw.mov"), "not a working file"),
                 (lambda e: e["sequence"][0].update(out=99), "inside the footage"),
+                (lambda e: e["sequence"].append(self.clip("b", 2, 3, audio={"lead": 0.5})), "same words twice"),
+                (lambda e: e.update(audio={"sfx": [{"src": "num", "at": 60}]}), "outside the film"),
+                (lambda e: e["sequence"].append({"id": "c", "section": "cta", "type": "card", "sec": 1, "why": "t",
+                                                 "texts": [{"text": "Hi", "style": "say", "at": 2}]}), "unknown field"),
                 (lambda e: e["sequence"][0].pop("why"), "why"),
                 (lambda e: e["sequence"][0].update(section="body"), "open with"),
                 (lambda e: e.update(overlays=[{"type": "text", "text": "中", "style": "say", "at": 0, "sec": 1, "why": "t"}]),
@@ -198,6 +229,21 @@ class Checks(RenderCase):
         self.assertEqual({k for k, (ok, _) in found.items() if ok is None},
                          {"same_picture", "early_text", "title_time", "medical_words", "pinned_files"})
         self.assertIsNone(self.advice(final=False)["licences"][0])
+
+    def test_mistakes_in_the_captions_are_refused(self):
+        for text, words in (("src,in,out,text,stlye\nnum,1,2,A,ask\n", "unknown column"),
+                            ("src,in,out,text\nnum,1,3,A\nnum,2,4,B\n", "before \"A\"")):
+            (self.dir / "c.csv").write_text(text, encoding="utf-8")
+            with self.subTest(words=words), self.assertRaisesRegex(reel.ReelError, words):
+                rt.read_captions(self.dir / "c.csv")
+
+    def test_subtitles_of_an_earlier_version_do_not_stay(self):
+        self.edit["captions"] = {"mode": "generate", "file": "c.csv"}
+        (self.dir / "c.csv").write_text("src,in,out,text\nnum,0,2,OLD\n", encoding="utf-8")
+        self.render()
+        self.edit["captions"] = {"mode": "none"}
+        self.render()
+        self.assertFalse((self.dir / "film.srt").exists())
 
     def test_pin_writes_the_hashes(self):
         rt.render(self.write(), self.dir / "film.mp4", SMALL, check_only=True, pin=True)

@@ -1031,6 +1031,9 @@ def sheet(path: Path, out: Path, start: float = 0.0, every: float = 1.0) -> dict
 
 
 def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):  # on Windows a pipe is not UTF-8, and a report may quote any caption
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(prog="reel", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -1103,7 +1106,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.modules.setdefault("reel", sys.modules[__name__])
             import reel_listen
             result = (reel_listen.transcribe(args.video, args.out, args.src, args.force) if args.cmd == "transcribe" else
-                      reel_listen.relisten(args.video, args.srt or args.video.with_suffix(".srt")))
+                      reel_listen.relisten(args.video, sidecar(args.srt, args.video.with_suffix(".srt"))))
         elif args.cmd == "sheet":
             result = sheet(args.video, args.out, args.start, args.every)
         else:

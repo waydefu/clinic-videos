@@ -287,6 +287,9 @@ class Timeline:
                 # Items that carry on where the last one stopped (a closer framing, say) are one take: counted together,
                 # so that rounding to frames cannot add up, and heard as one, without a crossfade into itself.
                 joined = bool(run) and run["src"] is i["src"] and run["last"] == i["first"] and run["speed"] == i["speed"]
+                if joined and i["audio"] and run["audio"] and (i["audio"]["lead"] or run["audio"]["tail"]):
+                    raise fail(where, f'goes on where {run["id"]} stops, so "lead" here or "tail" there would play the '
+                                      "same words twice; leave them out")
                 i["take"] = run["take"] if joined else {"first": i["first"], "start": at}
                 i["joined"] = joined
                 begin = reel.to_frame((i["first"] - i["take"]["first"]) / i["speed"] / FPS)
@@ -382,9 +385,10 @@ class Timeline:
 
     # text
 
-    def _text(self, t: dict, base: int, room: int, where: str, fixed: bool = False, card: str | None = None) -> None:
+    def _text(self, t: dict, base: int, room: int, where: str, fixed: bool = False, card: str | None = None,
+              overlay: bool = False) -> None:
         """A title or label. `room`: frames until the card it stands on ends. `fixed`: part of the frame."""
-        only(t, "text style x y vertical reveal from sec why type at", where)
+        only(t, "text style x y vertical reveal sec" + (" type at why" if overlay else " from"), where)
         style = self.brand.styles.get(t.get("style"))
         if not style:
             raise fail(where, f'"style" {t.get("style")!r} is not in the brand; known: {", ".join(self.brand.styles)}')
@@ -449,7 +453,7 @@ class Timeline:
             if d["type"] == "text":
                 if "sec" not in d:
                     raise fail(where, 'needs "sec"')
-                self._text(d, start, self.frames - start, where)
+                self._text(d, start, self.frames - start, where, overlay=True)
                 continue
             only(d, "type src at sec x y width why", where)
             end = start + reel.to_frame(number(d, "sec", where, low=0.1))
@@ -478,14 +482,18 @@ class Timeline:
         for i in self.items:
             if not i["audio"]:
                 continue
+            # what is heard, which "lead" and "tail" make longer than what is seen
+            early = i["first"] / FPS - i["audio"]["lead"] * i["speed"]
+            late = i["last"] / FPS + i["audio"]["tail"] * i["speed"]
             for c in spoken:
                 if c["src"] != i["src"]["name"]:
                     continue
-                a, b = max(c["in"], i["first"] / FPS), min(c["out"], i["last"] / FPS)
+                a, b = max(c["in"], early), min(c["out"], late)
                 kept = (b - a) / (c["out"] - c["in"])
                 if b - a <= 1 / FPS:
                     continue
                 first, last = (i["start"] + reel.to_frame((t - i["first"] / FPS) / i["speed"]) for t in (a, b))
+                first, last = max(0, first), min(self.frames, last)
                 before = out[-1] if out else None
                 if before and before["row"] is c and before["end"] == first:  # one line across two joined items
                     before["end"], before["kept"] = last, before["kept"] + kept
@@ -501,6 +509,7 @@ class Timeline:
             if e["kept"] < 0.9:
                 self.warnings.append(f'{e["where"]}: the cut keeps {e["kept"]:.0%} of the time of "{"".join(e["plain"])}": '
                                      "check that text and voice still agree")
+        out.sort(key=lambda e: e["start"])
         cuts = [0, *(p["start"] for p in self.pieces), self.frames]
         for e in out:  # text that changes a few frames before or after the picture looks like a mistake
             for key in ("start", "end"):
@@ -509,6 +518,9 @@ class Timeline:
                     e[key] = near
         for e, after in zip(out, out[1:]):
             if after["start"] - e["end"] < FPS // 2:  # a short hole between two captions reads as flicker
+                if e["end"] - after["start"] > 9:
+                    self.warnings.append(f'{e["where"]} and {after["where"]} are spoken at the same time; the first caption '
+                                         "makes room for the second")
                 e["end"] = max(e["start"] + 1, after["start"] - rc.GAP_FRAMES)
         return out
 
@@ -529,7 +541,10 @@ class Timeline:
         for n, m in enumerate(d.get("sfx", []), 1):
             where = f"sfx {n}"
             only(m, "src at gain_db sec why", where)
-            sfx.append({"src": self._source(m.get("src"), ("sound",), where), "start": self._at(m.get("at"), where),
+            start = self._at(m.get("at"), where)
+            if not 0 <= start < self.frames:
+                raise fail(where, "starts outside the film")
+            sfx.append({"src": self._source(m.get("src"), ("sound",), where), "start": start,
                         "gain": number(m, "gain_db", where, 0.0, -40, 20), "sec": number(m, "sec", where, 5.0, 0.02, 30)})
         return music, sfx
 
@@ -543,6 +558,8 @@ def read_captions(path: Path) -> list[dict]:
         reader = csv.DictReader(reel.read_text(path).splitlines(), strict=True)
         if not {"src", "in", "out", "text"} <= set(reader.fieldnames or []):
             raise ReelError(f"{path}: the first line must be src,in,out,text,style")
+        if unknown := set(reader.fieldnames or []) - {"src", "in", "out", "text", "style", "note"}:
+            raise ReelError(f"{path}: unknown column {', '.join(sorted(map(repr, unknown)))}; known: src, in, out, text, style, note")
         for r in reader:
             where = f"{path.name}:{reader.line_num}"
             if r.get(None):
@@ -556,7 +573,11 @@ def read_captions(path: Path) -> list[dict]:
                          "style": (r.get("style") or "").strip() or "say"})
     except csv.Error as e:
         raise ReelError(f"{path}: {e}") from e
-    return sorted(rows, key=lambda c: (c["src"], c["in"]))
+    rows.sort(key=lambda c: (c["src"], c["in"]))
+    for a, b in zip(rows, rows[1:]):
+        if a["src"] == b["src"] and b["in"] < a["out"] - 1 / FPS:
+            raise fail(b["where"], f'starts at {b["in"]:g}, before "{a["text"]}" ({a["where"]}) ends at {a["out"]:g}')
+    return rows
 
 
 class HashCache:
@@ -818,11 +839,15 @@ def voice_bus(t: Timeline, work: Path) -> tuple[array.array, list[str]]:
         if not i["audio"]:
             continue
         a, last = i["audio"], takes[-1] if takes else None
-        if i["joined"] and last and last["end"] == i["start"] and last["gain"] == a["gain"] and not last["tail"] and not a["lead"]:
+        same = i["joined"] and last and last["end"] == i["start"]
+        if same and last["gain"] == a["gain"]:
             last["end"], last["tail"] = i["start"] + i["frames"], a["tail"]
         else:
+            # the same words on both sides of a change in level: straight fades add up to even sound, curved ones do not
+            if same:
+                last["out"] = "tri"
             takes.append({"id": i["id"], "src": i["src"], "first": i["first"], "speed": i["speed"], "start": i["start"],
-                          "end": i["start"] + i["frames"], **a})
+                          "end": i["start"] + i["frames"], "into": "tri" if same else "qsin", "out": "qsin", **a})
     edge = reel.FADE_FRAMES * SPF // 2
     for k in takes:
         lead, tail = round(k["lead"] * 48000) + edge, round(k["tail"] * 48000) + edge
@@ -833,8 +858,8 @@ def voice_bus(t: Timeline, work: Path) -> tuple[array.array, list[str]]:
                  + (f"highpass=f={t.brand.highpass:g}," if t.brand.highpass else "")
                  + f"apad,atrim=end_sample={take},asetpts=N/SR/TB,"
                  + (f"atempo={k['speed']:g}," if k["speed"] != 1 else "")
-                 + f"volume={k['gain']:g}dB,afade=t=in:ss=0:ns={2 * edge}:curve=qsin,"
-                 f"afade=t=out:ss={n - 2 * edge}:ns={2 * edge}:curve=qsin")
+                 + f"volume={k['gain']:g}dB,afade=t=in:ss=0:ns={2 * edge}:curve={k['into']},"
+                 f"afade=t=out:ss={n - 2 * edge}:ns={2 * edge}:curve={k['out']}")
         part = decode(["-copyts", "-vn", "-ss", f"{max(0, begin) / 48000:.6f}", "-t", f"{take / 48000 + 0.5:.6f}", "-i",
                        reel.media(k["src"]["path"])], chain, n, work)
         levels.append((k["id"], rc.speech_level(frame_levels(part))))
@@ -851,7 +876,8 @@ def loudness(bus: array.array, work: Path) -> float:
                          "-f", "null", "-"]).stderr
     raw.unlink()
     m = re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", log[log.rfind("Summary:"):])
-    return float(m[1]) if m else -math.inf
+    level = float(m[1]) if m else -math.inf
+    return level if level > -69.9 else -math.inf  # -70 is how the meter says "nothing"
 
 
 def write_f32(bus: array.array, path: Path) -> None:
@@ -1016,6 +1042,10 @@ def render(path: Path, out: Path, size: tuple[int, int] = (W, H), crf: int = 18,
         if note := reel.keep_edited_srt(srt, cuts_json, text):
             warnings.append(note)
         srt.write_text(text, encoding="utf-8", newline="")
+    elif srt.exists():  # subtitles of an earlier version, which this film does not have
+        if note := reel.keep_edited_srt(srt, cuts_json, text):
+            warnings.append(note)
+        srt.unlink(missing_ok=True)
     names = list(t.sources)
     talk = [b["start"] for a, b in zip(t.items, t.items[1:]) if a["audio"] and b["audio"] and not b["joined"]]
     meta = {"output": str(out), "sha256": reel.sha256(out), "srt_sha256": reel.sha256(srt) if t.cues else None,

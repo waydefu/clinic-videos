@@ -59,6 +59,11 @@ class Listen(unittest.TestCase):
         self.assertEqual([d["at"] for d in r["listen_to"]], [3.0])
         self.assertEqual(r["spoken_without_subtitle"], [{"at": 8.0, "heard": "沒有字幕的話"}])
 
+    def test_relisten_without_subtitles_gives_what_was_heard(self):
+        with mock.patch.object(rl, "listen", return_value=(spoken("你好"), [-20.0] * 50)), \
+                mock.patch.object(rl, "ask", side_effect=lambda q: {"texts": q["texts"]}):
+            self.assertEqual(rl.relisten(Path("a.mp4"), None)["heard"], [{"at": 0.0, "text": "你好"}])
+
     def test_says_how_to_install(self):
         with mock.patch.dict("os.environ", {"ASR_PYTHON": str(self.tmp / "none")}), \
                 self.assertRaisesRegex(reel.ReelError, "setup.py"):

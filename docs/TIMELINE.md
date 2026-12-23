@@ -4,10 +4,12 @@
 
 `tools/reel.py render` 照這兩份檔案輸出成片並自動品管。兩者都用 JSON；範本在 [templates/](../templates/)。
 
+在案子資料夾 `cases/案名/` 裡執行：
+
 ```sh
-python3 tools/reel.py render timeline.v01.json --check --pin   # 只檢查；順便把素材指紋寫進清單檔
-python3 tools/reel.py render timeline.v01.json --preview       # 480×854 預覽，放 out/
-python3 tools/reel.py render timeline.v01.json                 # 1080×1920 定稿；--size 1440x2560 出 2K
+python3 ../../tools/reel.py render timeline.v01.json --check --pin   # 只檢查；順便把素材指紋寫進清單檔
+python3 ../../tools/reel.py render timeline.v01.json --preview       # 480×854 預覽，放 out/
+python3 ../../tools/reel.py render timeline.v01.json                 # 1080×1920 定稿；--size 1440x2560 出 2K
 ```
 
 每段畫面先各自做成小檔，留在 `work/pieces/`；下一版只重做有改的畫面，所以只改字、改聲音很快。這個資料夾可以隨時刪掉。每次輸出會在 `renders.jsonl` 加一行：哪一版清單檔、品牌設定的指紋、成片指紋、品管結果。
@@ -51,7 +53,7 @@ python3 tools/reel.py render timeline.v01.json                 # 1080×1920 定�
 
 - `framing`：`zoom`（1 以上）、`dx`、`dy`（畫面寬高的比例，正數往右、往下看）、`push`（這一段裡慢慢再推近多少，0.08 是 8%）。
 - `audio`：`mode`（`follow` 或 `mute`）、`gain_db`、`lead`（聲音比畫面早幾秒進來，J-cut）、`tail`（晚幾秒結束，L-cut）。
-- **接續的段落**：後一段的 `src` 相同、`in` 等於前一段的 `out`、速度也相同，就視為同一段話：聲音不斷、不掉格。用這個方法換框，不必動聲音。
+- **接續的段落**：後一段的 `src` 相同、`in` 等於前一段的 `out`、速度也相同，就視為同一段話：聲音不斷、不掉格。用這個方法換框，不必動聲音。中間不能加 `lead`、`tail`，否則同一句會播兩次（程式會拒絕）。
 - 其他剪點的聲音固定交叉淡化 2 格。
 
 ### `cover`、`overlays`、`texts`
@@ -64,7 +66,7 @@ python3 tools/reel.py render timeline.v01.json                 # 1080×1920 定�
 ### `audio`
 
 - `music`：`src`、`in`、`at`、`until`、`gain_db`、`fade_in`、`fade_out`、`loop`。大小是**相對於人聲**自動算的：品牌設定的 `music_below_db`，有人說話時再低 `duck_db`；`gain_db` 是這一首的微調。音樂不夠長又沒有 `loop` 會報錯。
-- `sfx`：`src`、`at`、`gain_db`、`sec`（最多用幾秒）。
+- `sfx`：`src`、`at`（要在片子裡）、`gain_db`、`sec`（最多用幾秒）。
 - 整支片最後調到 −15 LUFS，峰值不超過 −1 dBTP，不必自己設定。
 
 ### 字幕表（CSV）
@@ -76,7 +78,7 @@ talk,14.10,15.90,其實*口乾*也很困擾,say
 talk,16.20,17.00,那後來怎麼會來？,ask
 ```
 
-時間是**素材**的秒數，所以段落搬動、變速、重剪時，字幕自動跟著走，不必改這張表。`reel transcribe` 會產生草稿。`style` 是品牌設定的文字樣式：`say` 受訪者、`ask` 訪問者、`key` 整句重點。輸出時會同時寫一份 `.srt`。
+時間是**素材**的秒數，所以段落搬動、變速、重剪時，字幕自動跟著走，不必改這張表。`reel transcribe` 會產生草稿。`style` 是品牌設定的文字樣式：`say` 受訪者、`ask` 訪問者、`key` 整句重點。同一個素材的字幕時間不能重疊。輸出時會同時寫一份 `.srt`。
 
 ## 品牌設定：`brand.json`
 
