@@ -10,13 +10,17 @@ import array
 import csv
 import difflib
 import hashlib
+import io
 import json
 import math
+import operator
 import re
 import shutil
 import sys
 import tempfile
 import time
+from collections.abc import Callable
+from itertools import accumulate
 from pathlib import Path
 
 import reel
@@ -83,6 +87,13 @@ def frames_of(d: dict, where: str) -> int:
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise fail(where, "must last at least one frame")
     return n
+
+
+def frames_until(clip: dict, frame: float) -> int:
+    """Frames of the film from the start of a clip to this frame of its footage. Counted from the first frame of the take, so
+    that joined clips do not round on their own and whatever lies on a clip ends exactly where the clip ends."""
+    start, here = (reel.to_frame((f - clip["take"]["first"]) / clip["speed"] / FPS) for f in (clip["first"], frame))
+    return here - start
 
 
 # ---------------------------------------------------------------- brand
@@ -222,7 +233,7 @@ class Timeline:
         self._frame(only(d.get("frame", {}), "image texts", "frame"))
         self.stickers = self._overlays(d.get("overlays", []))
         self.shown: list[dict] = []  # text that is part of the footage: checked, never drawn
-        self.heard: list[tuple[int, int, str]] | None = None  # what is said, and when; None: nobody told us
+        self.heard: list[dict] | None = None  # what is said, and when, like cues; None: nobody told us
         self.captions_file: Path | None = None
         self.cues = self._captions(d.get("captions"))
         self.music, self.sfx = self._audio(d.get("audio", {}))
@@ -252,7 +263,8 @@ class Timeline:
                 if info["needs_normalize"] or not info["made_by_normalize"]:
                     raise fail(where, f"{path.name} is not a working file: run `reel normalize` on the original first")
             out[name] = {"name": name, "path": path, "sha256": digest, "kind": kind, "info": info,
-                         "license": s.get("license"), "used": False}
+                         "license": s.get("license"), "used": False,
+                         "drawn": kind == "footage" and bool(s.get("made_by"))}  # a drawn still does not move
         known.save()
         return out
 
@@ -274,10 +286,17 @@ class Timeline:
                               f"{end / FPS:.3f}s long)")
         return a, b
 
-    def _framing(self, d: dict, where: str) -> tuple[float, float, float, float]:
+    def _framing(self, d: dict, where: str, src: dict | None, full: bool) -> tuple[float, float, float, float]:
         f = only(d.get("framing", {}), "zoom dx dy push", f"{where}: framing")
-        return (number(f, "zoom", where, 1.0, 1, 4), number(f, "dx", where, 0.0, -0.5, 0.5),
-                number(f, "dy", where, 0.0, -0.5, 0.5), number(f, "push", where, 0.0, 0, 0.5))
+        zoom, dx, dy, push = (number(f, "zoom", where, 1.0, 1, 4), number(f, "dx", where, 0.0, -0.5, 0.5),
+                              number(f, "dy", where, 0.0, -0.5, 0.5), number(f, "push", where, 0.0, 0, 0.5))
+        if src and (dx or dy):
+            info = src["info"] or reel.describe(reel.ffprobe(src["path"]))
+            room = reel.framing_room(info, zoom, (W, H) if full else self.brand.box[2:])
+            for key, asked, most in (("dx", dx, room[0]), ("dy", dy, room[1])):
+                if abs(asked) > most + 0.005:  # ffmpeg stops at the edge without a word; half a percent nobody sees
+                    self.warnings.append(f'{where}: "{key}" {asked:g} goes past the edge of the picture, which is at {most:.3f}')
+        return zoom, dx, dy, push
 
     # picture
 
@@ -298,8 +317,7 @@ class Timeline:
             if d.get("section") not in SECTIONS or not d.get("why"):
                 raise fail(where, f'needs "section" ({", ".join(SECTIONS)}) and "why"')
             i = {"id": d["id"], "section": d["section"], "type": kind, "start": at, "covers": [], "audio": None,
-                 "full": bool(d.get("full")), "texts": d.get("texts", []), "framing": self._framing(d, where),
-                 "src": None, "color": None}
+                 "full": bool(d.get("full")), "texts": d.get("texts", []), "src": None, "color": None}
             if kind == "clip":
                 i["src"] = self._source(d.get("src"), ("footage",), where)
                 i["first"], i["last"] = self._span(i["src"], d, where)
@@ -318,8 +336,7 @@ class Timeline:
                                       "same words twice; leave them out")
                 i["take"] = run["take"] if joined else {"first": i["first"], "start": at}
                 i["joined"] = joined
-                begin = reel.to_frame((i["first"] - i["take"]["first"]) / i["speed"] / FPS)
-                i["frames"] = reel.to_frame((i["last"] - i["take"]["first"]) / i["speed"] / FPS) - begin
+                i["frames"] = frames_until(i, i["last"])
                 run = i
             else:
                 run = None
@@ -331,6 +348,7 @@ class Timeline:
                 i["color"] = self.brand.color(d.get("background", self.brand.background), where)
             if i["frames"] < 1:
                 raise fail(where, "shorter than one frame")
+            i["framing"] = self._framing(d, where, i["src"], i["full"])
             at += i["frames"]
             items.append(i)
         if items[0]["section"] != "hook":
@@ -348,8 +366,7 @@ class Timeline:
             if not d.get("why"):
                 raise fail(where, 'needs "why"')
             src = self._source(d.get("src"), ("footage", "image"), where)
-            a, b = (reel.to_frame((number(over, k, where) * FPS - item["first"]) / item["speed"] / FPS)
-                    for k in ("from", "to"))
+            a, b = (frames_until(item, reel.to_frame(number(over, k, where))) for k in ("from", "to"))
             if not 0 <= a < b <= item["frames"]:
                 raise fail(where, f'"from" and "to" are seconds of the footage, inside the item '
                                   f'({item["first"] / FPS:.3f} to {item["last"] / FPS:.3f})')
@@ -358,14 +375,16 @@ class Timeline:
             first = 0
             if src["kind"] == "footage":
                 first, _ = self._span(src, {"in": number(d, "in", where, low=0), "out": d["in"] + (b - a) / FPS}, where)
-            item["covers"].append({"src": src, "from": a, "to": b, "first": first, "framing": self._framing(d, where)})
+            item["covers"].append({"src": src, "from": a, "to": b, "first": first,
+                                   "framing": self._framing(d, where, src, item["full"])})
 
     def _pieces(self, i: dict) -> list[dict]:
         def piece(a: int, b: int, src: dict | None, first: int, speed: float, framing: tuple,
                   whole: tuple[int, int] | None = None) -> dict:
             c, d = whole or (0, i["frames"])  # a push goes on under a cover, so it is counted over the whole item
-            return {"from": 1 + framing[3] * (a - c) / (d - c), "to": 1 + framing[3] * (b - c) / (d - c), "item": i["id"], "start": i["start"] + a, "frames": b - a, "src": src, "first": first, "speed": speed,
-                    "framing": framing, "full": i["full"], "color": i["color"]}
+            return {"from": 1 + framing[3] * (a - c) / (d - c), "to": 1 + framing[3] * (b - c) / (d - c), "item": i["id"],
+                    "start": i["start"] + a, "frames": b - a, "src": src, "first": first, "speed": speed, "framing": framing,
+                    "full": i["full"], "color": i["color"]}
         if i["type"] != "clip":
             return [piece(0, i["frames"], i["src"], 0, 1.0, i["framing"])]
         out, at = [], 0
@@ -523,9 +542,14 @@ class Timeline:
                 kept = (b - a) / (c["out"] - c["in"])
                 if b - a <= 1 / FPS:
                     continue
-                first, last = (i["start"] + reel.to_frame((t - i["first"] / FPS) / i["speed"]) for t in (a, b))
+                first, last = (i["start"] + frames_until(i, t * FPS) for t in (a, b))
                 first, last = max(0, first), min(self.frames, last)
-                self.heard.append((first, last, c["text"]))
+                line = self.heard[-1] if self.heard else None
+                if line and line["row"] is c and line["end"] == first:  # one line across two joined items
+                    line["end"], line["kept"] = last, line["kept"] + kept
+                else:
+                    self.heard.append({"row": c, "start": first, "end": last, "kept": kept,
+                                       "plain": [ln.strip() for ln in c["text"].replace("*", "").split("｜") if ln.strip()]})
                 if not drawn:
                     continue
                 before = out[-1] if out else None
@@ -584,29 +608,39 @@ class Timeline:
 
 
 def read_captions(path: Path) -> list[dict]:
-    """Caption CSV: src,in,out,text[,style]. Times are seconds of the footage, so moving a clip moves its captions."""
+    """Caption CSV: src,in,out,text[,style]. Times are seconds of the footage, so moving a clip moves its captions.
+    Anything that would silently lose words is an error."""
     if not path.is_file():
         raise ReelError(f"captions not found: {path}")
-    rows = []
+    known, rows, line = ["src", "in", "out", "text", "style", "note"], [], 0
+    # not .splitlines(): it glues the two lines of one cell together, and breaks at characters that belong to a text
+    reader = csv.reader(io.StringIO(reel.read_text(path), newline=""), strict=True)
     try:
-        reader = csv.DictReader(reel.read_text(path).splitlines(), strict=True)
-        if not {"src", "in", "out", "text"} <= set(reader.fieldnames or []):
+        names = next(reader, [])
+        if not {"src", "in", "out", "text"} <= set(names):
             raise ReelError(f"{path}: the first line must be src,in,out,text,style")
-        if unknown := set(reader.fieldnames or []) - {"src", "in", "out", "text", "style", "note"}:
-            raise ReelError(f"{path}: unknown column {', '.join(sorted(map(repr, unknown)))}; known: src, in, out, text, style, note")
-        for r in reader:
-            where = f"{path.name}:{reader.line_num}"
-            if r.get(None):
+        if odd := sorted({n for n in names if n not in known or names.count(n) > 1}):
+            raise ReelError(f"{path}: column {', '.join(map(repr, odd))} is unknown or there twice; known: {', '.join(known)}")
+        for cells in reader:
+            line, where = reader.line_num, f"{path.name}:{reader.line_num}"
+            if len(cells) > len(names):
                 raise fail(where, "more values than columns; put a text that contains a comma in double quotes")
-            if not (r["text"] or "").strip():
-                continue
-            a, b = reel.parse_time(r["in"] or ""), reel.parse_time(r["out"] or "")
+            r = dict.fromkeys(known, "") | {k: c.strip() for k, c in zip(names, cells)}
+            there = [bool(r[k]) for k in ("src", "in", "out", "text")]
+            if not any(there) or there == [True, True, True, False]:
+                continue  # an empty row, or a line somebody emptied so that it is not shown
+            if not all(there):
+                raise fail(where, "needs src, in, out and text; put a text of two lines in double quotes")
+            try:
+                a, b = reel.parse_time(r["in"]), reel.parse_time(r["out"])
+            except ReelError as e:
+                raise fail(where, str(e)) from e
             if a >= b:
                 raise fail(where, "out must be after in")
-            rows.append({"src": r["src"].strip(), "in": a, "out": b, "text": r["text"].strip(), "where": where,
-                         "style": (r.get("style") or "").strip() or "say"})
+            rows.append({"src": r["src"], "in": a, "out": b, "text": re.sub(r"\s*\n\s*", "｜", r["text"]), "where": where,
+                         "style": r["style"] or "say"})
     except csv.Error as e:
-        raise ReelError(f"{path}: {e}") from e
+        raise ReelError(f"{path}: {e} in the row that starts at line {line + 1}; is a double quote opened but not closed?") from e
     rows.sort(key=lambda c: (c["src"], c["in"]))
     for a, b in zip(rows, rows[1:]):
         if a["src"] == b["src"] and b["in"] < a["out"] - 1 / FPS:
@@ -658,9 +692,14 @@ def said(t: Timeline, e: dict) -> bool:
     """Is most of this text heard while it stands there, give or take half a second? Words may differ: people do not
     speak the way captions are written."""
     text = plain("".join(e["plain"]))
-    near = plain("".join(x for a, b, x in t.heard or [] if a < e["end"] + FPS // 2 and e["start"] - FPS // 2 < b))
+    near = plain("".join("".join(h["plain"]) for h in t.heard or [] if h["start"] < e["end"] + FPS // 2 and e["start"] - FPS // 2 < h["end"]))
     same = difflib.SequenceMatcher(None, text, near, False).get_matching_blocks()
     return sum(m.size for m in same if m.size > 1 or len(text) == 1) >= 0.6 * max(1, len(text))
+
+
+def talked(t: Timeline, a: int, b: int) -> bool:
+    """Does anybody speak between two frames? True when nobody told us: then every sound may be speech."""
+    return t.heard is None or any(h["start"] < b and a < h["end"] for h in t.heard)
 
 
 def reading_time(t: Timeline) -> tuple[bool | None, str]:
@@ -687,16 +726,24 @@ def advise(t: Timeline, final: bool) -> list[tuple[str, bool | None, str]]:
     length, (low, high) = t.frames / FPS, t.length
     out.append(("length", low <= length <= high, f"{length:.1f}s, the edit asks for {low:g} to {high:g}s"))
 
-    same, runs = [], []
+    runs = []
     for p in t.pieces:
         look = (p["src"]["name"] if p["src"] else p["color"], p["framing"], p["full"])
         if runs and runs[-1][0] == look and p["src"] and p["src"]["kind"] == "footage":
             runs[-1][2] = p["start"] + p["frames"]
         else:
-            runs.append([look, p["start"], p["start"] + p["frames"]])
-    same = [(a / FPS, b / FPS) for _, a, b in runs if (b - a) / FPS > t.brand.same + 0.01]
-    out.append(("same_picture", None if same else True, f"the same shot and framing for more than {t.brand.same:g}s: "
-                f"{reel.spans(same)} (cover it, or change the framing)" if same else "the picture changes often enough"))
+            runs.append([look, p["start"], p["start"] + p["frames"], bool(p["src"]) and p["src"]["drawn"]])
+    # one drawn file holds many pictures, and the edit does not say where they change
+    same, unknown = ([(a / FPS, b / FPS) for _, a, b, drawn in runs if drawn == kind and (b - a) / FPS > t.brand.same + 0.01]
+                     for kind in (False, True))
+    see = "look at the contact sheet of `reel study`"
+    if all(drawn for *_, drawn in runs):
+        out.append(("same_picture", None, f"the picture was drawn by a program, the edit does not say how often it changes: {see}"))
+    else:
+        said = f"the same shot and framing for more than {t.brand.same:g}s: {reel.spans(same)} (cover it, or change the framing)" \
+            if same else "the picture changes often enough"
+        out.append(("same_picture", None if same or unknown else True,
+                    said + (f"; not checked, drawn by a program: {reel.spans(unknown)}, {see}" if unknown else "")))
 
     words = [*t.texts, *t.cues]
     loose = [e for e in t.texts if not e["fixed"]]  # everything but the texts of the frame
@@ -810,8 +857,11 @@ def render_piece(t: Timeline, p: dict, size: tuple[int, int], store: Path) -> tu
     # tpad: at another speed the last frame can fall just past the end
     graph.append(f"[{last}]tpad=stop=2:stop_mode=clone,trim=end_frame={n},settb=1/{FPS},setpts=N,setsar=1,{TAG709}[v]")
     with reel.part_file(out) as tmp:
-        reel.run(FF + ["-v", "error"] + inputs + ["-filter_complex", ";".join(graph), "-map", "[v]", "-r", str(FPS)] +
-                 reel.X264 + ["-crf", "14", "-g", str(FPS), "-bf", "0"] + reel.REC709 + [reel.media(tmp)])
+        log = reel.run(FF + ["-v", "level+error"] + inputs + ["-filter_complex", ";".join(graph), "-map", "[v]", "-r", str(FPS)] +
+                       reel.X264 + ["-crf", "14", "-g", str(FPS), "-bf", "0"] + reel.REC709 + [reel.media(tmp)]).stderr
+        if src and src["kind"] == "footage" and (errors := reel.error_lines(log)):
+            raise ReelError(f"item {p['item']}: ffmpeg reported {len(errors)} error(s) while reading {src['path'].name}, the film "
+                            f"would show damage; run `reel normalize` on the original again. The first: {errors[0][:200]}")
         if (got := packets(tmp)) != n:
             raise ReelError(f"item {p['item']}: made {got} frames instead of {n}")
     return out, True
@@ -900,7 +950,10 @@ def add(bus: array.array, part: array.array, at: int, used: int) -> int:
 
 
 def voice_bus(t: Timeline, work: Path) -> tuple[array.array, list[str]]:
-    """(the sound of all clips, clips much louder or softer than the others). Neighbours overlap in a two-frame crossfade centred on the cut, as in `reel cut`."""
+    """(the sound of all clips, clips louder or softer than the others and the gain_db that mends it).
+
+    Each take brings one frame more at both ends, where it and its neighbour fade into each other: two frames, centred on the
+    cut, without eating into the first or the last syllable."""
     bus, used = array.array("f", bytes(8 * t.frames * SPF)), 0
     levels, takes = [], []
     for i in t.items:
@@ -910,12 +963,14 @@ def voice_bus(t: Timeline, work: Path) -> tuple[array.array, list[str]]:
         same = i["joined"] and last and last["end"] == i["start"]
         if same and last["gain"] == a["gain"]:
             last["end"], last["tail"] = i["start"] + i["frames"], a["tail"]
+            last["ids"].append(i["id"])
         else:
             # the same words on both sides of a change in level: straight fades add up to even sound, curved ones do not
             if same:
                 last["out"] = "tri"
-            takes.append({"id": i["id"], "src": i["src"], "first": i["first"], "speed": i["speed"], "start": i["start"],
-                          "end": i["start"] + i["frames"], "into": "tri" if same else "qsin", "out": "qsin", **a})
+            into = "tri" if same else "qsin" if i["start"] else "nofade"  # nothing comes before the first syllable of the film
+            takes.append({"ids": [i["id"]], "src": i["src"], "first": i["first"], "speed": i["speed"], "start": i["start"],
+                          "end": i["start"] + i["frames"], "into": into, "out": "qsin", **a})
     edge = reel.FADE_FRAMES * SPF // 2
     for k in takes:
         lead, tail = round(k["lead"] * 48000) + edge, round(k["tail"] * 48000) + edge
@@ -930,11 +985,44 @@ def voice_bus(t: Timeline, work: Path) -> tuple[array.array, list[str]]:
                  f"afade=t=out:ss={n - 2 * edge}:ns={2 * edge}:curve={k['out']}")
         part = decode(["-copyts", "-vn", "-ss", f"{max(0, begin) / 48000:.6f}", "-t", f"{take / 48000 + 0.5:.6f}", "-i",
                        reel.media(k["src"]["path"])], chain, n, work)
-        levels.append((k["id"], rc.speech_level(frame_levels(part))))
+        if talked(t, k["start"], k["end"]) and (level := rc.speech_level(frame_levels(part))) > -60:
+            levels.append((k, level))  # a stretch of room tone is not a voice that is too quiet
         used = add(bus, part, k["start"] * SPF - lead, used)
-    heard = sorted(x for _, x in levels if x > -60)
-    middle = heard[len(heard) // 2] if heard else 0
-    return bus, [f"{name} {x - middle:+.0f} dB" for name, x in levels if x > -60 and abs(x - middle) > 4]
+    middle = sorted(x for _, x in levels)[len(levels) // 2] if levels else 0
+    return bus, [even_out(k, x - middle) for k, x in levels if abs(x - middle) >= 2]
+
+
+def even_out(k: dict, off: float) -> str:
+    """What to write in the edit file about a take that is `off` dB louder than the others."""
+    new = min(20.0, max(-30.0, round((k["gain"] - off) * 2) / 2))  # what "gain_db" may be
+    todo = (f"add gain_db {new:+g}" if not k["gain"] else f"change gain_db {k['gain']:g} to {new:g}" if new != k["gain"]
+            else f"gain_db {new:g} is as far as it goes")
+    return f"{' and '.join(k['ids'])} {abs(off):.1f} dB too {'loud' if off > 0 else 'quiet'} ({todo})"
+
+
+def clip_sound(i: dict) -> tuple[float, float, Callable[[float, float], array.array]]:
+    """(first and last second of the footage that is heard, a function for the 16 kHz samples between two seconds).
+
+    The function also knows the 0.2 s on either side, which the film does not play."""
+    begin = i["first"] / FPS - i["audio"]["lead"] * i["speed"]
+    end = (i["first"] + i["frames"] * i["speed"]) / FPS + i["audio"]["tail"] * i["speed"]
+    start = max(0.0, begin - 0.2)
+    raw = reel.mono(i["src"]["path"], "-ss", f"{start:.4f}", "-t", f"{end + 0.2 - start:.4f}")
+    return begin, end, lambda a, b: raw[max(0, round((a - start) * 16000)):max(0, round((b - start) * 16000))]
+
+
+def level_of(some: array.array) -> float:
+    """dB of 16-bit samples; -90 is nothing."""
+    return 10 * math.log10(sum(x * x for x in some) / len(some) / 32768 ** 2 + 1e-9) if len(some) else -90.0
+
+
+def voice_of(begin: float, end: float, part: Callable[[float, float], array.array]) -> float:
+    """How loud the voice in a clip is: 85 of 100 moments are softer."""
+    inside = sorted(level_of(part(begin + k / 50 - 0.015, begin + k / 50 + 0.015)) for k in range(max(1, int((end - begin) * 50))))
+    return inside[len(inside) * 17 // 20]
+
+
+CUT_IN_SPEECH = 14  # dB under the voice: what is louder than that at a cut is probably still a word
 
 
 def cut_points(t: Timeline) -> list[str]:
@@ -943,24 +1031,15 @@ def cut_points(t: Timeline) -> list[str]:
     for i, after in zip(t.items, [*t.items[1:], None]):
         if not i["audio"]:
             continue
-        begin = i["first"] / FPS - i["audio"]["lead"] * i["speed"]
-        end = (i["first"] + i["frames"] * i["speed"]) / FPS + i["audio"]["tail"] * i["speed"]
-        start = max(0.0, begin - 0.2)
-        raw = array.array("h", reel.run(FF + ["-v", "error", "-vn", "-ss", f"{start:.4f}", "-t", f"{end + 0.2 - start:.4f}", "-i",
-                                              reel.media(i["src"]["path"]), "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
-                                        binary=True).stdout)
-        if sys.byteorder == "big":
-            raw.byteswap()
+        begin, end, part = clip_sound(i)
+        voice = voice_of(begin, end, part)
 
         def level(at: float) -> float:
-            some = raw[max(0, round((at - start - 0.015) * 16000)):round((at - start + 0.015) * 16000)]
-            return 10 * math.log10(sum(x * x for x in some) / len(some) / 32768 ** 2 + 1e-9) if len(some) else -90.0
+            return level_of(part(at - 0.015, at + 0.015))
 
-        inside = sorted(level(begin + k / 50) for k in range(max(1, int((end - begin) * 50))))
-        voice = inside[len(inside) * 17 // 20]
         for name, at, joined in (("in", begin, i.get("joined")), ("out", end, after and after.get("joined"))):
             here = level(at)
-            if joined or here < voice - 14:
+            if joined or here < voice - CUT_IN_SPEECH:
                 continue
             # the quietest spot, and of about equally quiet ones the nearest
             best = min((round(at + k / 50, 2) for k in range(-8, 9) if at + k / 50 >= 0),
@@ -971,15 +1050,87 @@ def cut_points(t: Timeline) -> list[str]:
     return out
 
 
+def pitch(some: array.array) -> int | None:
+    """Pitch in Hz, 70 to 400, of a short stretch of 16 kHz sound; None when it has none (a hiss, a click, a breath)."""
+    middle = sum(some) / max(1, len(some))
+    x = [v - middle for v in some]
+    power = list(accumulate((v * v for v in x), initial=0.0))
+    like = {}  # how alike the sound is to itself, this many samples later
+    for lag in range(39, min(231, len(x) // 2)):
+        size = math.sqrt(power[len(x) - lag] * (power[-1] - power[lag]))
+        like[lag] = sum(map(operator.mul, x, x[lag:])) / size if size else 0.0
+    peaks = [k for k in list(like)[1:-1] if like[k - 1] <= like[k] > like[k + 1]]
+    best = max((like[k] for k in peaks), default=0.0)
+    # two or three periods later it is as alike as after one: take the first
+    return round(16000 / next(k for k in peaks if like[k] >= 0.9 * best)) if best >= 0.5 else None
+
+
+def joints(t: Timeline) -> dict:
+    """Every place where the sound of a clip begins or ends, in numbers: level and pitch of the 0.1 s that is heard next to
+    the cut and of the 0.1 s that is thrown away. Levels run forward in time and are as the film plays them, with "gain_db"."""
+    found, voices = [], []
+    for before, i, after in zip([None, *t.items], t.items, [*t.items[1:], None]):
+        if not i["audio"]:
+            continue
+        begin, end, part = clip_sound(i)
+        gain = i["audio"]["gain"]
+        voices.append((talked(t, i["start"], i["start"] + i["frames"]), voice_of(begin, end, part) + gain))
+        for side, at, frame, on in (("in", begin, i["start"], i["joined"] and before["audio"]),
+                                    ("out", end, i["start"] + i["frames"], after and after.get("joined") and after["audio"])):
+            if on:  # the same words go on in the next item
+                continue
+            level = [round(level_of(part(at + k / 50, at + (k + 1) / 50)) + gain, 1) for k in range(-5, 5)]
+            halves = [(level[:5], part(at - 0.1, at)), (level[5:], part(at, at + 0.1))]
+            (heard, sound), (gone, outside) = halves if side == "out" else halves[::-1]
+            found.append({"at": round(frame / FPS, 2), "side": side, "id": i["id"], "src": i["src"]["name"], "second": round(at, 3),
+                          "heard_db": heard, "thrown_db": gone, "heard_hz": sound, "thrown_hz": outside})
+    if not found:
+        raise ReelError(f"{t.path}: no clip has sound")
+    known = sorted(x for talks, x in voices if talks) or sorted(x for _, x in voices)
+    voice = known[len(known) // 2]
+    for r in found:
+        for half in ("heard", "thrown"):  # of what is too quiet it would be the pitch of the room
+            r[f"{half}_hz"] = pitch(r[f"{half}_hz"]) if max(r[f"{half}_db"]) > voice - CUT_IN_SPEECH else None
+        near = r["thrown_db"][:2] if r["side"] == "out" else r["thrown_db"][-2:]  # the crossfade lets one frame of it through
+        r["outside_db"] = round(rc.mean_db(near), 1)
+        r["goes_on"] = min(near) > voice - CUT_IN_SPEECH
+    return {"edit": str(t.path), "voice_db": round(voice, 1), "joints": sorted(found, key=lambda r: r["at"])}
+
+
+def joints_table(r: dict) -> str:
+    out = [f"The voice in this edit is at about {r['voice_db']:.0f} dB. Level every 20 ms, from 0.1 s before the point to 0.1 s after it, "
+           "and the pitch of each half.",
+           'At an "out" the left half is heard and the right half thrown away, at an "in" it is the other way round.',
+           f"{'film':>7}  {'side':4} {'clip':12} {'src':10} {'second':>8}  {'dB before':>24} | {'dB after':24}   {'Hz':>3} | Hz"]
+    for j in r["joints"]:
+        (a, low), (b, high) = [(" ".join(f"{x:4.0f}" for x in j[f"{half}_db"]), j[f"{half}_hz"] or "-")
+                               for half in (("heard", "thrown") if j["side"] == "out" else ("thrown", "heard"))]
+        out.append(f"{j['at']:7.2f}  {j['side']:4} {j['id']:12} {j['src']:10} {j['second']:8.2f}  {a} | {b}   {low:>3} | {high:<3}"
+                   + (f"  <- goes on outside at {j['outside_db']:.0f} dB" if j["goes_on"] else ""))
+    marked = sum(j["goes_on"] for j in r["joints"])
+    return "\n".join([*out, f"{len(r['joints'])} points, {marked} marked: there a word may be cut in half, or somebody else may "
+                      "begin to speak (another pitch). Look at the loudest first; move the point to a quiet place, or mute "
+                      "the frame"])
+
+
 def loudness(bus: array.array, work: Path) -> float:
     raw = work / "level.f32"
-    write_f32(bus, raw)
+    half = 48000  # half a second, both sides: the meter counts in blocks of 0.4 s and hears nothing in less
+    write_f32(bus * math.ceil(half / len(bus)) if 0 < len(bus) < half else bus, raw)
     log = reel.run(FF + ["-v", "info", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", reel.media(raw), "-af", "ebur128",
                          "-f", "null", "-"]).stderr
     raw.unlink()
-    m = re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", log[log.rfind("Summary:"):])
-    level = float(m[1]) if m else -math.inf
-    return level if level > -69.9 else -math.inf  # -70 is how the meter says "nothing"
+    level = reel.read_lufs(log)
+    return level if level is not None and level > -69.9 else -math.inf  # -70 is how the meter says "nothing"
+
+
+def encoded(wav: Path, work: Path) -> tuple[float, float]:
+    """(loudness, true peak) of this sound as the film will have it."""
+    aac = work / "encoded.m4a"
+    reel.run(FF + ["-v", "error", "-i", reel.media(wav), *reel.AAC, reel.media(aac)])
+    log = reel.run(FF + ["-v", "info", "-i", reel.media(aac), "-af", "ebur128=peak=true", "-f", "null", "-"]).stderr
+    aac.unlink()
+    return reel.read_lufs(log), reel.read_peak(log)
 
 
 def write_f32(bus: array.array, path: Path) -> None:
@@ -992,8 +1143,7 @@ def write_f32(bus: array.array, path: Path) -> None:
 
 def frame_levels(bus: array.array) -> list[float]:
     """Level of every 20 ms in dB, from every fourth sample of one side."""
-    return [10 * math.log10(sum(x * x for x in some) / len(some) + 1e-12)
-            for some in (bus[a:a + 1920:8] for a in range(0, len(bus), 1920))]
+    return rc.step_levels(bus, 1920, 8)
 
 
 def speaking(bus: array.array) -> list[bool]:
@@ -1050,7 +1200,8 @@ def mix(t: Timeline, work: Path, wav: Path) -> dict:
     total = t.frames * SPF
     bus, uneven = voice_bus(t, work)
     soft = soft_sentences(t, bus)
-    voice = loudness(bus, work)
+    # where nobody speaks in the whole film, the clips only bring the sound of the place: no voice that the music has to stay below
+    voice = loudness(bus, work) if talked(t, 0, t.frames) else -math.inf
     music, used = array.array("f", bytes(8 * total)), 0
     for m in t.music:
         n = (m["end"] - m["start"]) * SPF
@@ -1088,17 +1239,20 @@ def mix(t: Timeline, work: Path, wav: Path) -> dict:
     if not math.isfinite(level):
         raise ReelError("the film has no sound at all")
     # One gain for the whole film and a limiter for the peaks, not loudnorm: that one turns to riding the level by itself.
-    gain, made = reel.LOUD_I - level, level
-    for _ in range(4):
-        end = t.frames / FPS - reel.FADE_FRAMES / FPS
-        log = reel.run(FF + ["-v", "info", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", reel.media(raw), "-af",
-                             f"volume={gain:.3f}dB,afade=t=in:d={reel.EDGE_FADE},afade=t=out:st={end:.4f}:d={reel.FADE_FRAMES / FPS:.4f},"
-                             f"aresample=192000,alimiter=limit={10 ** ((reel.LOUD_TP - 1) / 20):.4f}:attack=3:release=60:level=0,"
-                             f"aresample=48000,apad,atrim=end_sample={total},ebur128", "-c:a", "pcm_s24le", reel.media(wav)]).stderr
-        made = float(re.search(r"I:\s+(-?[\d.]+|-inf) LUFS", log[log.rfind("Summary:"):])[1])
-        if abs(made - reel.LOUD_I) <= 0.2:
+    # Both are set by what is heard after the encoder, which makes peaks higher again, by 2 dB in some speech.
+    gain, top, end = reel.LOUD_I - level, reel.LOUD_TP - 1, t.frames / FPS - reel.FADE_FRAMES / FPS
+    for _ in range(8):
+        reel.run(FF + ["-v", "error", "-f", "f32le", "-ar", "48000", "-ac", "2", "-i", reel.media(raw), "-af",
+                       f"volume={gain:.3f}dB,afade=t=in:d={reel.EDGE_FADE},afade=t=out:st={end:.4f}:d={reel.FADE_FRAMES / FPS:.4f},"
+                       f"aresample=192000,alimiter=limit={10 ** (top / 20):.4f}:attack=3:release=60:level=0:latency=1,"
+                       f"aresample=48000,apad,atrim=end_sample={total}", "-c:a", "pcm_s24le", reel.media(wav)])
+        made, peak = encoded(wav, work)
+        quiet, high = reel.LOUD_I - made, peak - reel.LOUD_TP
+        if abs(quiet) <= 0.2 and high <= 0:
             break
-        gain += reel.LOUD_I - made
+        gain += quiet
+        if high > 0:
+            top -= high + 0.1
     raw.unlink()
     return {"voice_lufs": voice if math.isfinite(voice) else None, "gain_db": round(gain, 2), "lufs": made,
             "uneven": uneven, "soft": soft}
@@ -1127,22 +1281,23 @@ def join(t: Timeline, files: list[Path], wav: Path, size: tuple[int, int], crf: 
     graph.append(f"[{last}]{text}{TAG709},format=yuv420p[v]")
     log = reel.run(FF + ["-v", "level+error"] + inputs + ["-filter_complex", ";".join(graph), "-map", "[v]", "-map", "1:a:0",
                    "-r", str(FPS), "-fps_mode", "cfr"] + reel.X264 + ["-crf", str(crf), "-g", str(FPS)] + reel.DELIVERY +
-                   reel.REC709 + ["-map_metadata", "-1", "-c:a", "aac", "-b:a", "128k", "-ar", "48000", "-ac", "2",
-                                  "-movflags", "+faststart", reel.media(out)], cwd=work).stderr
+                   reel.REC709 + ["-map_metadata", "-1", *reel.AAC, "-movflags", "+faststart", reel.media(out)], cwd=work).stderr
     if errors := reel.error_lines(log):
         raise ReelError(f"ffmpeg reported an error while joining the film: {errors[0][:300]}")
 
 
 def render(path: Path, out: Path, size: tuple[int, int] = (W, H), crf: int = 18, force: bool = False,
            check_only: bool = False, final: bool = True, pin: bool = False) -> dict:
-    """Make the film and its .srt and .cuts.json. Returns what `reel qc` needs, plus the checks of the edit itself."""
+    """Make the film and its .srt (or .heard.srt) and .cuts.json. Returns what `reel qc` needs, plus the checks of the edit itself."""
+    if not 0 <= crf <= 51:
+        raise ReelError("--crf must be 0 to 51")
     t = Timeline(path, pin)
     advice = advise(t, final)
     better = cut_points(t)
     advice.append(("cut_points", None if better else True, f"cut into a sound, quieter close by: {', '.join(better)}" if better
                    else "no clip cuts into a word while it is quieter close by"))
     if check_only:
-        return {"frames": t.frames, "advice": advice, "allow": t.allow}
+        return {"frames": t.frames, "advice": advice, "qc_allow": t.allow}
     if out.suffix.lower() != ".mp4":
         raise ReelError(f"{out}: the finished film must be an .mp4 file")
     reel.keep_inputs(out, [s["path"] for s in t.sources.values()])
@@ -1167,21 +1322,28 @@ def render(path: Path, out: Path, size: tuple[int, int] = (W, H), crf: int = 18,
         if note := reel.keep_edited_srt(srt, cuts_json, text):
             warnings.append(note)
         srt.unlink(missing_ok=True)
+    # The words are in the picture: no subtitles, but `relisten` and whoever reviews the film need what is said.
+    said_srt, lines = out.with_suffix(".heard.srt"), [h for h in t.heard or [] if h["kept"] >= 0.5 and h["plain"]]
+    if lines and not t.cues:
+        said_srt.write_text(cue_srt(lines), encoding="utf-8", newline="")
+    else:
+        said_srt.unlink(missing_ok=True)
     names = list(t.sources)
     talk = [b["start"] for a, b in zip(t.items, t.items[1:]) if a["audio"] and b["audio"] and not b["joined"]]
     meta = {"output": str(out), "sha256": reel.sha256(out), "srt_sha256": reel.sha256(srt) if t.cues else None,
+            "heard": said_srt.name if lines and not t.cues else None,
             "frames": t.frames, "duration": round(t.frames / FPS, 6), "size": list(size),
             "cuts": [round(p["start"] / FPS, 6) for p in t.pieces[1:]], "sound_cuts": [round(f / FPS, 6) for f in talk],
-            "segments": [{"source": p["src"]["path"].name, "source_index": names.index(p["src"]["name"]),
+            "segments": [{"item": p["item"], "source": p["src"]["path"].name, "source_index": names.index(p["src"]["name"]),
                           "in": p["first"] / FPS, "frames": round(p["frames"] * p["speed"])}
                          for p in t.pieces if p["src"] and p["src"]["kind"] == "footage"],
             "timeline": path.name, "timeline_sha256": reel.sha256(path), "brand_sha256": reel.sha256(t.brand.path),
-            "sources": {n: s["sha256"] for n, s in t.sources.items()}, "sound": sound, "warnings": warnings,
+            "sources": {n: s["sha256"] for n, s in t.sources.items()}, "qc_allow": t.allow, "sound": sound, "warnings": warnings,
             "pieces": len(made), "pieces_made": sum(new for _, new in made), "seconds": round(time.time() - began, 1)}
     cuts_json.write_text(json.dumps(meta, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
-    advice.append(("voice_level", None if sound["uneven"] else True, f"against the other clips: {', '.join(sound['uneven'])}; "
-                   'even it out with "gain_db"' if sound["uneven"] else "all clips about as loud"))
+    advice.append(("voice_level", None if sound["uneven"] else True, f"against the other clips: {'; '.join(sound['uneven'])}"
+                   if sound["uneven"] else "all clips about as loud"))
     if t.cues or t.shown:
         advice.append(("soft_sentences", None if sound["soft"] else True, f"hard to hear on a phone: {', '.join(sound['soft'])}; split the clip "
                        'there and give that part its own "gain_db"' if sound["soft"] else "no sentence much softer than the others"))
-    return meta | {"advice": advice, "allow": t.allow, "srt": str(srt) if t.cues else None}
+    return meta | {"advice": advice, "srt": str(srt) if t.cues else None}

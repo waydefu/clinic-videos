@@ -5,7 +5,6 @@ into the first one. This measures the whole film and lays out every half second,
 """
 from __future__ import annotations
 
-import array
 import json
 import math
 import re
@@ -59,9 +58,7 @@ def bands(frames: list[bytes]) -> list[int]:
 
 
 def sound(path: Path) -> dict:
-    raw = array.array("h")
-    raw.frombytes(reel.run(FF + ["-v", "error", "-i", reel.media(path), "-vn", "-ac", "1", "-ar", "16000", "-f", "s16le", "-"],
-                           binary=True).stdout)
+    raw = reel.mono(path)
     step = 800  # 50 ms
     level = sorted(10 * math.log10(sum(x * x for x in raw[k:k + step:2]) / (step / 2) / 32768 ** 2 + 1e-10)
                    for k in range(0, len(raw) - step + 1, step))
@@ -101,7 +98,7 @@ def study(path: Path, out: Path, every: float = 0.5) -> dict:
         "banner_px_of_1920": bands(frames),
         "last_frame_to_first": round(sum(abs(a - b) for a, b in zip(frames[0], last[-1])) / len(last[-1]), 1),
         "sound": sound(path) if info["audio"] else {},
-        "sheets": sheets,
+        "every": every, "sheets": sheets,
     }
     try:
         import reel_listen

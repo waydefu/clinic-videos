@@ -51,7 +51,7 @@ const job = list => `你在學短影音怎麼做。照 docs/STUDY.md 的 §1、�
 
 ${list.map(f => `- ${f.name}：資料夾 ${f.folder}，先讀 study.json，再用 Read 打開 ${f.only ? f.only.map(n => `sheet_${String(n).padStart(2, '0')}.jpg`).join('、') : `sheet_01.jpg 到 sheet_${String(f.sheets).padStart(2, '0')}.jpg，全部 ${f.sheets} 張`}`).join('\n')}
 
-- 每張總覽圖由左到右、由上到下，每一格的秒數 = study.json 裡那張圖的 from + 第幾格 × 間隔。
+- 每張總覽圖由左到右、由上到下，第一格是第 0 格；每一格的秒數 = study.json 裡那張圖的 from + 第幾格 × every。
 - 逐格比較：字換了嗎、框變了嗎、變暗了嗎、多了什麼圖、誰入鏡。不要只看第一格和最後一格。
 - 只寫看得到的。聲音只能從 study.json 的數字和逐字稿推測，推測要寫明。逐字稿是機器聽的，會有錯字，以畫面上的字為準。
 - 手法要具體到別人能照做：第幾秒、放什麼、放哪裡、停多久。「節奏明快」這種話不要寫。

@@ -10,8 +10,8 @@ class FontError(Exception):
 
 
 class Font:
-    def __init__(self, path: Path) -> None:
-        self.path = path
+    def __init__(self, path: Path, any_weight: bool = False) -> None:
+        self.path, self.any_weight = path, any_weight  # any_weight: the caller sets the weight of a variable font himself
         try:
             self._read(path.read_bytes())
         except (struct.error, IndexError, KeyError) as e:
@@ -24,7 +24,7 @@ class Font:
         for i in range(count):
             tag, _, offset, length = struct.unpack_from(">4sIII", d, start + 12 + 16 * i)
             tables[tag] = (offset, length)
-        if b"fvar" in tables:
+        if b"fvar" in tables and not self.any_weight:
             raise FontError(f"{self.path}: a variable font; use a file with one fixed weight (a \"static\" font), "
                             "or every computer may draw another weight")
         upem = struct.unpack_from(">H", d, tables[b"head"][0] + 18)[0]

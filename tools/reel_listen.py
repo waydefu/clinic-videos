@@ -52,8 +52,7 @@ def ask(request: dict) -> dict:
 
 def levels(audio: array.array) -> list[float]:
     """dB of every 20 ms."""
-    return [10 * math.log10(sum(x * x for x in some) / len(some) + 1e-12)
-            for some in (audio[a:a + STEP:2] for a in range(0, len(audio), STEP))]
+    return rc.step_levels(audio, STEP, 2)
 
 
 def chunks(level: list[float], samples: int) -> list[list[int]]:
@@ -82,13 +81,21 @@ def sound_file(path: Path) -> Iterator[Path]:
         yield raw
 
 
+def read_sound(raw: Path, first: int = 0, last: int | None = None) -> array.array:
+    """The samples from `first` up to `last` of what sound_file made."""
+    audio = array.array("f")
+    with raw.open("rb") as f:
+        f.seek(first * 4)
+        audio.frombytes(f.read(-1 if last is None else (last - first) * 4))
+    if sys.byteorder == "big":
+        audio.byteswap()
+    return audio
+
+
 def listen(path: Path) -> tuple[list[list], list[float]]:
     """([[text, start seconds], ...], dB of every 20 ms)."""
     with sound_file(path) as raw:
-        audio = array.array("f")
-        audio.frombytes(raw.read_bytes())
-        if sys.byteorder == "big":
-            audio.byteswap()
+        audio = read_sound(raw)
         level = levels(audio)
         heard = ask({"op": "hear", "audio": str(raw), "chunks": chunks(level, len(audio))})
     return [t for c in heard["chunks"] for t in c["tokens"]], level
@@ -175,10 +182,18 @@ def plain(text: str) -> str:
     return re.sub(r"[^\w]|_", "", text).lower()
 
 
+def said(text: str) -> str:
+    """A caption without what is shown but not spoken: the name of the speaker, words in brackets."""
+    return re.sub(r"（[^）]*）|^[^：]*：", "", text)
+
+
 def read_table(table: Path) -> list[dict]:
-    found = list(csv.DictReader(io.StringIO(reel.read_text(table))))
-    if not found or not {"in", "out", "text", "style"} <= set(found[0]):
+    reader = csv.DictReader(io.StringIO(reel.read_text(table)))
+    found = list(reader)
+    if not {"in", "out", "text", "style"} <= set(reader.fieldnames or ()):
         raise ReelError(f"{table}: not a caption file (src,in,out,text,style)")
+    if not found:
+        raise ReelError(f"{table}: no captions in it, so there is nothing to compare")
     return [{**r, "a": reel.parse_time(r["in"]), "b": reel.parse_time(r["out"])} for r in found]
 
 
@@ -265,18 +280,21 @@ def second_ear(path: Path, table: Path, below: float = 0.6) -> dict:
 
 
 def takes(edit) -> list[dict]:
-    """The stretches of sound a film is made of: clips that carry on where the last one stopped are one."""
+    """The stretches of sound a film is made of: clips that carry on where the last one stopped are one.
+
+    One frame more at both ends than the edit says: render plays it too, in the crossfade with the neighbour."""
+    fade = reel.FADE_FRAMES / 2 / FPS
     out, last = [], None
     for i in edit.items:
         if not i["audio"]:
             last = None
             continue
-        end = i["last"] / FPS + i["audio"]["tail"] * i["speed"]
+        end = i["last"] / FPS + (i["audio"]["tail"] + fade) * i["speed"]
         if last and i.get("joined"):
             last["out"] = end
             continue
         last = {"id": i["id"], "src": i["src"]["name"], "path": i["src"]["path"],
-                "in": max(0.0, i["first"] / FPS - i["audio"]["lead"] * i["speed"]), "out": end, "at": i["start"] / FPS}
+                "in": max(0.0, i["first"] / FPS - (i["audio"]["lead"] + fade) * i["speed"]), "out": end, "at": i["start"] / FPS}
         out.append(last)
     return out
 
@@ -295,13 +313,19 @@ def pieces(edit, table: Path | None = None) -> dict:
         own = [k for k in found if k["path"] == path]
         with sound_file(path) as raw:
             end = raw.stat().st_size // 4
-            cut = [[round(k["in"] * RATE), min(end, round(k["out"] * RATE))] for k in own]
+            cut, whose = [], []
+            for k in own:
+                first, last = round(k["in"] * RATE), min(end, round(k["out"] * RATE))
+                parts = chunks(levels(read_sound(raw, first, last)), last - first)
+                cut += [[first + a, first + b] for a, b in parts]
+                whose += [k] * len(parts)
+                k["sv"] = k["dialect"] = ""
             for model in ("sv", "dialect"):
-                for k, c in zip(own, ask({"op": "hear", "model": model, "audio": str(raw), "chunks": cut})["chunks"]):
-                    k[model] = c["text"].replace("<sil>", "")
+                for k, c in zip(whose, ask({"op": "hear", "model": model, "audio": str(raw), "chunks": cut})["chunks"]):
+                    k[model] += c["text"].replace("<sil>", "")
     lines = reel_timeline.read_captions(table) if table else []
-    for k in found:  # names of speakers and words in brackets are shown, not spoken
-        k["text"] = "".join(re.sub(r"（[^）]*）|^[^：]*：", "", c["text"]) for c in lines if c["src"] == k["src"]
+    for k in found:
+        k["text"] = "".join(said(c["text"]) for c in lines if c["src"] == k["src"]
                             and min(c["out"], k["out"]) - max(c["in"], k["in"]) > (c["out"] - c["in"]) / 2)
     simple = [plain(x) for x in ask({"op": "convert", "to": "t2s", "texts": [k[m] for k in found for m in ("sv", "dialect", "text")]})["texts"]]
     out = []
@@ -330,21 +354,18 @@ def edges(heard: str, text: str) -> list[str]:
 
 
 def relisten(path: Path, srt: Path | None) -> dict:
-    """Recognize the finished film again and compare it with its subtitles, if it has any."""
+    """Recognize the finished film again and compare it with its subtitles, or with the list of what is said in it."""
     if srt is None:
         found = rows(*listen(path))
         texts = ask({"op": "convert", "to": "s2tw", "texts": [t for *_, t in found]})["texts"]
         return {"film": str(path), "heard": [{"at": round(a, 2), "text": t} for (a, *_), t in zip(found, texts)],
-                "warnings": ["no .srt next to the film: compare these lines with the words in the picture yourself"]}
-    cues = []
-    for block in re.split(r"\n\s*\n", reel.read_text(srt).replace("\r\n", "\n").strip()):
-        lines = block.split("\n")
-        m = re.match(r"(\S+) --> (\S+)", lines[1]) if len(lines) > 2 else None
-        if not m:
-            raise ReelError(f"{srt}: not a subtitle block: {block[:60]!r}")
-        cues.append((*(reel.parse_time(x.replace(",", ".")) for x in m.groups()), "".join(lines[2:])))
+                "warnings": ["no .srt or .heard.srt next to the film: compare these lines with the words in the picture yourself"]}
+    wrong: list[str] = []
+    cues = [(c["start"], c["end"], "".join(c["lines"])) for c in reel.parse_srt(reel.read_text(srt), wrong)]
+    if wrong:
+        raise ReelError(f"{srt}: {wrong[0]}")
     tokens, _ = listen(path)
-    simple = [plain(t) for t in ask({"op": "convert", "to": "t2s", "texts": [c[2] for c in cues]})["texts"]]
+    simple = [plain(t) for t in ask({"op": "convert", "to": "t2s", "texts": [said(c[2]) for c in cues]})["texts"]]
     heard = [(ch, at) for t, at in tokens for ch in plain(t)]
     shown = [(ch, n) for n, t in enumerate(simple) for ch in t]
     hits, spoken = [0] * len(cues), [False] * len(heard)

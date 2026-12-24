@@ -1,7 +1,8 @@
-"""Effect shots for a clinic film: cut-outs, text behind the person, a camera that moves in depth.
+"""The drawing kit for effect films: cut-outs, text behind the person, a camera that moves in depth.
 
 A scene is a plain function `scene(t, f) -> picture` (float32 BGR, 0..1); every frame depends on its time only, so frames
 can be drawn in any order and by several processes. `render` writes them as a working file that a timeline can use as a cover.
+Ready looks are in looks.py, a whole film as a list of pieces in film.py; example.py shows all of it at work.
 Needs numpy, opencv and pillow: run it with the Python that `tools/fx/setup.py` prepares.
 """
 from __future__ import annotations
@@ -16,11 +17,14 @@ import sys
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
+os.environ.setdefault("OPENCV_LOG_LEVEL", "ERROR")  # a frame that is not prepared yet is an exception here, not a warning on the screen
 import cv2
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
-W, H, FPS = 1080, 1920, 30
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+from reel import FPS, H, W, WORK_MARK
+
 cv2.setNumThreads(1)  # the processes already share the machine
 
 
@@ -88,11 +92,11 @@ def gradient(stops: list[tuple[float, str]], angle: float = 90, w: int = W, h: i
 def picture(path: str) -> np.ndarray:
     """A file as premultiplied BGRA, float32."""
     p = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if p is not None and p.shape[2:] != (4,):  # a photo: only this way of reading turns it when it was taken upright
+        p = cv2.imread(str(path), cv2.IMREAD_COLOR | cv2.IMREAD_ANYDEPTH)
     if p is None:
         raise FileNotFoundError(path)
     p = p.astype(np.float32) / (65535 if p.dtype == np.uint16 else 255)
-    if p.ndim == 2:
-        p = np.repeat(p[..., None], 3, 2)
     if p.shape[2] == 3:
         return np.dstack([p, np.ones(p.shape[:2], np.float32)])
     p[..., :3] *= p[..., 3:]
@@ -123,7 +127,7 @@ class Footage:
     def _alpha(self, n: int) -> np.ndarray:
         a = cv2.imread(str(self.dir / f"a_{n:06d}.png"), 0)
         if a is None:
-            raise FileNotFoundError(f"{self.dir.name}: matte {n} is not prepared")
+            raise FileNotFoundError(f"{self.dir.name}: matte {n} ({n / FPS:.2f}s) is not prepared")
         a = a.astype(np.float32) / 255
         return np.clip((a - .06) / .88, 0, 1)
 
@@ -150,21 +154,46 @@ def fill(img: np.ndarray, known: np.ndarray) -> np.ndarray:
     return got
 
 
-def view(img: np.ndarray, zoom: float = 1, x: float = 0, y: float = 0, rot: float = 0, size: tuple[int, int] = (W, H)) -> np.ndarray:
-    """Look at a picture closer: x, y move the camera, in pixels of the picture; edges are mirrored, never empty."""
+def view(img: np.ndarray, zoom: float = 1, x: float = 0, y: float = 0, rot: float = 0, size: tuple[int, int] = (W, H),
+         dx: float = 0, dy: float = 0) -> np.ndarray:
+    """Look at a picture closer: x, y move the camera, in pixels of the picture; dx, dy then move the picture, in pixels of the
+    film. A photo is mirrored at its edges, never empty; a cut-out (4 channels) has nothing beside it."""
     h, w = img.shape[:2]
     k = max(size[0] / w, size[1] / h) * zoom
     m = cv2.getRotationMatrix2D((w / 2 + x, h / 2 + y), rot, k)
-    m[0, 2] += size[0] / 2 - (w / 2 + x)
-    m[1, 2] += size[1] / 2 - (h / 2 + y)
-    return cv2.warpAffine(img, m, size, flags=cv2.INTER_AREA if k < .8 else cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
+    m[0, 2] += size[0] / 2 - (w / 2 + x) + dx
+    m[1, 2] += size[1] / 2 - (h / 2 + y) + dy
+    layer = img.ndim == 3 and img.shape[2] == 4  # cubic would swing below 0 at the edge of a layer
+    return cv2.warpAffine(img, m, size, flags=cv2.INTER_AREA if k < .8 else cv2.INTER_LINEAR if layer else cv2.INTER_CUBIC,
+                          borderMode=cv2.BORDER_CONSTANT if layer else cv2.BORDER_REFLECT_101)
 
 
 def over(canvas: np.ndarray, layer: np.ndarray, alpha: float = 1) -> np.ndarray:
-    """A full-size premultiplied layer on the canvas (changed in place)."""
+    """A premultiplied layer on a canvas of the same size (changed in place). The canvas may be a layer itself: a card, a sprite."""
+    _tell(canvas, layer, alpha)
     canvas *= 1 - layer[..., 3:] * alpha
-    canvas += layer[..., :3] * alpha
+    canvas += layer[..., :canvas.shape[2]] * alpha
     return canvas
+
+
+SHOWN: set[str] = set()  # what the last frame wrote; `written` collects it
+
+
+class Card(np.ndarray):
+    """A sprite that knows which words are on it."""
+    words: tuple[str, ...] = ()
+
+
+def card(s: np.ndarray, *words: str) -> Card:
+    """Cards are made once and drawn often: the words go with them, so that every frame that shows the card tells them."""
+    c = s.view(Card)
+    c.words = tuple(w.replace("*", "") for w in words)
+    return c
+
+
+def _tell(canvas: np.ndarray, s: np.ndarray, alpha: float, scale: float = 1) -> None:
+    if alpha > .5 and scale > .5 and canvas.shape[2] == 3:  # a canvas with 4 channels is a card in the making, not the film
+        SHOWN.update(getattr(s, "words", ()))
 
 
 def put(canvas: np.ndarray, s: np.ndarray, x: float, y: float, scale: float = 1, rot: float = 0, alpha: float = 1,
@@ -172,6 +201,8 @@ def put(canvas: np.ndarray, s: np.ndarray, x: float, y: float, scale: float = 1,
     """A sprite with its middle at x, y. `smear`: how far it travels during the frame, drawn as motion blur."""
     if alpha <= .003 or scale <= .003:
         return canvas
+    _tell(canvas, s, alpha, scale)
+    s = np.asarray(s)
     while scale < .5 and min(s.shape[:2]) > 16:
         s, scale = cv2.resize(s, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA), scale * 2
     h, w = s.shape[:2]
@@ -255,6 +286,22 @@ def rounded(w: int, h: int, r: int, color: str, alpha: float = 1) -> np.ndarray:
 
 # ---------------------------------------------------------------- text
 
+@functools.lru_cache(16)
+def _file(path: str):
+    import reel_fonts
+    try:
+        found = ImageFont.truetype(path, 10).path  # a bare name is looked for among the fonts of the system
+    except OSError:
+        raise FileNotFoundError(f"font {path}: no such file, or it is not a font (FX_FONT says which one)") from None
+    return reel_fonts.Font(Path(found), any_weight=True)
+
+
+@functools.lru_cache(4096)
+def _all_there(text: str, path: str) -> None:
+    if no := _file(path).missing(text):
+        print(f'"{text}": the font {Path(path).name} has no character for {" ".join(sorted(no))}, a box is drawn', file=sys.stderr)
+
+
 @functools.lru_cache(64)
 def font(path: str, size: int, weight: int | None = None):
     f = ImageFont.truetype(path, size)
@@ -291,15 +338,15 @@ def glyph(ch: str, path: str, size: int, fill_: str, line: int = 0, line_color: 
     return stack(*layers)
 
 
-SHOWN: set[str] = set()  # what the last frame wrote; `written` collects it
-
-
 class Text:
     """A line of characters, each one a sprite that can move on its own."""
 
     def __init__(self, text: str, path: str, size: int, fill_: str = "#FFFFFF", gap: float = 0, vertical: bool = False,
                  marks: dict[str, str] | None = None, **look):
+        if "*" in text and "*" not in (marks or {}):
+            raise ValueError(f'"{text}": marked words need a colour, marks={{"*": "#..."}}')
         self.chars, at, self.size, self.text = [], 0.0, size, text.replace("*", "")
+        _all_there(self.text, path)
         f = font(path, size, look.get("weight"))
         color, i = fill_, 0
         for ch in text:
@@ -326,6 +373,28 @@ class Text:
             put(canvas, s, x + px * ca - py * sa, y + px * sa + py * ca, scale * h.get("scale", 1), rot + h.get("rot", 0),
                 alpha * h.get("alpha", 1), sx=h.get("sx", 1), sy=h.get("sy", 1), smear=h.get("smear", (0, 0)))
         return canvas
+
+    def sprite(self) -> np.ndarray:
+        """The whole line as one picture, to put on a card."""
+        if not self.chars:
+            return card(np.zeros((self.size, 40, 4), np.float32), self.text)
+        h = self.chars[0][0].shape[0]
+        c = np.zeros((h, int(self.length) + 40, 4), np.float32)
+        for s, at, _ in self.chars:
+            put(c, s, round(20 + at - s.shape[1] / 2) + s.shape[1] / 2, h / 2)
+        return card(c, self.text)
+
+
+@functools.lru_cache(512)
+def word(text: str, path: str, size: int, color: str = "#FFFFFF", mark: str | None = None, **look) -> Text:
+    """Text that is kept, so that it need not be made again for every frame. mark: the colour of *marked* words."""
+    return Text(text, path, size, color, marks={"*": mark or color}, **look)
+
+
+def fit(text: str, path: str, size: int, width: float, **look) -> int:
+    """The size at which a line is no wider than `width`."""
+    n = word(text, path, size, **look).length
+    return size if n <= width else int(size * width / n)
 
 
 def by_time(t: float, times: list[float], dur: float = .16, rise: float = 26, over_: float = 1.9):
@@ -372,6 +441,8 @@ class Camera:
     def layer(self, canvas: np.ndarray, s: np.ndarray, alpha: float = 1, solid: bool = False, **at) -> np.ndarray:
         """Draw a flat layer in space. solid: a background, its edges are mirrored outwards."""
         m = self.matrix(s.shape, **at)
+        _tell(canvas, s, alpha)
+        s = np.asarray(s)
         if solid:
             canvas[:] = cv2.warpPerspective(s[..., :3], m, (W, H), flags=cv2.INTER_CUBIC, borderMode=cv2.BORDER_REFLECT_101)
             return canvas
@@ -435,7 +506,7 @@ def grain(img: np.ndarray, f: int, amount: float = .012) -> np.ndarray:
 def _encoder(path: Path, size: tuple[int, int]) -> subprocess.Popen:
     return subprocess.Popen(
         ["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "rawvideo", "-pix_fmt", "bgr24", "-s", f"{size[0]}x{size[1]}", "-r", str(FPS), "-i", "-",
-         "-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
+         "-vf", "scale=out_color_matrix=bt709:out_range=tv:flags=bicubic+accurate_rnd+full_chroma_int,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv",
          "-c:v", "libx264", "-preset", "fast", "-crf", "11", "-g", str(FPS), "-bf", "0", "-threads", "1", "-video_track_timescale", "90000", str(path)],
         stdin=subprocess.PIPE)
 
@@ -461,6 +532,12 @@ def _part(job: tuple) -> str:
     return path
 
 
+def _count(path: Path) -> int:
+    p = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets",
+                        "-of", "csv=p=0", str(path)], check=True, capture_output=True, text=True)
+    return int(p.stdout.strip().strip(","))
+
+
 def render(scene, a: int, b: int, path: str | Path, size: tuple[int, int] = (W, H), jobs: int = 4, piece: int = 20,
            wait: tuple[tuple[int, int], ...] = ()) -> None:
     """Draw frames a..b-1 and write them as one working file. Pieces that are there already are kept: delete NAME.parts after
@@ -468,7 +545,8 @@ def render(scene, a: int, b: int, path: str | Path, size: tuple[int, int] = (W, 
     path = Path(path)
     tmp = path.with_suffix(".parts")
     tmp.mkdir(parents=True, exist_ok=True)
-    work = [(scene, i, min(b, i + piece), str(tmp / f"{i:06d}.mp4"), size) for i in range(a, b, piece)]
+    # the name says where a piece ends too: when the film gets longer, its old short last piece is not taken for a whole one
+    work = [(scene, i, min(b, i + piece), str(tmp / f"{i:06d}-{min(b, i + piece):06d}.mp4"), size) for i in range(a, b, piece)]
     work = [w for w in work if not any(w[1] < y and x < w[2] for x, y in wait)]
     with ProcessPoolExecutor(jobs) as pool:
         for n, _ in enumerate(pool.map(_part, work), 1):
@@ -479,23 +557,22 @@ def render(scene, a: int, b: int, path: str | Path, size: tuple[int, int] = (W, 
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-f", "concat", "-safe", "0", "-i", str(tmp / "list.txt"),
                     "-f", "lavfi", "-t", f"{(b - a) / FPS:.6f}", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le",
                     "-bsf:v", f"setts=ts=N*{90000 // FPS}:duration={90000 // FPS}:time_base=1/90000", "-video_track_timescale", "90000",
-                    "-metadata", "comment=reel working file 2", str(path)], check=True)
+                    "-metadata", f"comment={WORK_MARK}", str(path)], check=True)
+    if (n := _count(path)) != b - a:
+        raise RuntimeError(f"{path} has {n} frames instead of {b - a}: delete {tmp} and draw it again")
     told = [Path(w[3]).with_suffix(".json") for w in work]
     path.with_suffix(".texts.json").unlink(missing_ok=True)
     if all(p.is_file() for p in told):  # pieces of an older version have none
         path.with_suffix(".texts.json").write_text(json.dumps([x for p in told for x in json.loads(p.read_text())]), encoding="utf-8")
-    for p in [*(Path(w[3]) for w in work), *told, tmp / "list.txt"]:
-        p.unlink(missing_ok=True)
-    tmp.rmdir()
+    shutil.rmtree(tmp)
     print(file=sys.stderr)
 
 
 def redo(path: str | Path, seconds: list[tuple[float, float]], piece: int = 20) -> int:
-    """After a change to a few shots: take the finished film apart again, without the pieces that show these seconds. The next
-    render() with the same `piece` draws only those. Returns how many pieces it has to draw."""
+    """After a change to a few shots: take the finished film (drawn from frame 0) apart again, without the pieces that show these
+    seconds. The next render() with the same `piece` draws only those. Returns how many pieces it has to draw."""
     path, tmp = Path(path), Path(path).with_suffix(".parts")
-    n = int(subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v", "-count_packets", "-show_entries", "stream=nb_read_packets",
-                            "-of", "csv=p=0", str(path)], check=True, capture_output=True, text=True).stdout.strip().strip(","))
+    n = _count(path)
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
     cuts = ",".join(str(i) for i in range(piece, n, piece))
@@ -509,9 +586,10 @@ def redo(path: str | Path, seconds: list[tuple[float, float]], piece: int = 20) 
             f.unlink()
             away += 1
         else:
-            f.rename(tmp / f"{i:06d}.mp4")
+            name = f"{i:06d}-{min(n, i + piece):06d}"
+            f.rename(tmp / f"{name}.mp4")
             if texts:
-                (tmp / f"{i:06d}.json").write_text(json.dumps(texts[i:i + piece]), encoding="utf-8")
+                (tmp / f"{name}.json").write_text(json.dumps(texts[i:i + piece]), encoding="utf-8")
     return away
 
 
@@ -549,8 +627,15 @@ def written(scene, n: int, path: str | Path, step: int = 5, jobs: int = 4, skip:
 
 
 def show(scene, times: list[float], path: str | Path, width: int = 270, cols: int = 8) -> None:
-    """A sheet of single frames to look at."""
-    got = [np.clip(cv2.resize(scene(round(t * FPS) / FPS, round(t * FPS)), (width, round(width * H / W)), interpolation=cv2.INTER_AREA), 0, 1) for t in times]
+    """A sheet of single frames to look at. A frame whose footage is not prepared yet stays grey, and the reason is printed."""
+    def small(t: float) -> np.ndarray:
+        try:
+            c = scene(round(t * FPS) / FPS, round(t * FPS))
+        except FileNotFoundError as e:
+            print(f"{t:.2f}s of the film: {e}", file=sys.stderr)
+            c = np.full((H, W, 3), .8, np.float32)
+        return np.clip(cv2.resize(c, (width, round(width * H / W)), interpolation=cv2.INTER_AREA), 0, 1)
+    got = [small(t) for t in times]
     while len(got) % cols:
         got.append(np.ones_like(got[0]))
     rows = [np.hstack(got[i:i + cols]) for i in range(0, len(got), cols)]

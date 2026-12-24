@@ -32,11 +32,6 @@ def make(path: Path, picture: str, sound: str | None, *options, seconds: float =
     return path
 
 
-def edit(path: Path, *rows: str, header: str = "source,in,out,subtitle") -> Path:
-    path.write_text("\n".join([header, *rows]) + "\n", encoding="utf-8")
-    return path
-
-
 def frame_numbers(film: Path) -> list[int]:
     """Which source frame every frame of the film shows."""
     grey = ffmpeg("-i", film, "-vf", "scale=8:10:flags=area", "-f", "rawvideo", "-pix_fmt", "gray", "-")

@@ -9,6 +9,7 @@ import math
 import re
 import unicodedata
 from bisect import bisect_left, bisect_right
+from collections.abc import Sequence
 
 FPS = 30
 
@@ -27,6 +28,12 @@ def mean_db(levels: list[float]) -> float:
     if not levels:
         return SILENT_DB
     return max(10 * math.log10(max(sum(map(_power, levels)) / len(levels), 1e-12)), SILENT_DB)
+
+
+def step_levels(audio: Sequence[float], step: int, every: int = 1) -> list[float]:
+    """dB of every `step` samples (full scale is 1), from one sample in `every`: enough for a level, and much faster."""
+    return [10 * math.log10(sum(x * x for x in some) / len(some) + 1e-12)
+            for some in (audio[a:a + step:every] for a in range(0, len(audio), step))]
 
 
 def speech_level(levels: list[float]) -> float:
@@ -49,6 +56,13 @@ def quiet_spans(levels: list[float], below: float, min_len: float) -> list[tuple
                 spans.append((a / LEVELS_PER_SEC, b / LEVELS_PER_SEC))
             start = None
     return spans
+
+
+def sound_holes(levels: list[float], cuts: list[float]) -> list[tuple[float, float]]:
+    """Stretches with hardly any sound: 0.2 s under -45 dB at a cut (or up to 0.3 s from one), 0.4 s under -60 dB anywhere."""
+    at_cuts = [(a, b) for a, b in quiet_spans(levels, -45, 0.2) if any(a - 0.3 <= c <= b + 0.3 for c in cuts)]
+    return sorted(at_cuts + [(a, b) for a, b in quiet_spans(levels, -60, 0.4)
+                             if not any(a < d and c < b for c, d in at_cuts)])
 
 
 def lost_channels(left: list[float], right: list[float], mono: list[float],
@@ -237,7 +251,7 @@ def repeated_pictures(thumbs: list[bytes], at_least: int = 30) -> list[tuple[int
 # ---------------------------------------------------------------- edit list
 
 def reused_footage(segments: list[dict]) -> list[tuple[int, int, int]]:
-    """Rows that use the same source frames, as (row, row, shared frames); rows are numbered from 1."""
+    """Stretches that show the same source frames, as (number, number, shared frames); numbered from 1."""
     out = []
     for i, a in enumerate(segments):
         for j, b in enumerate(segments[i + 1:], start=i + 1):

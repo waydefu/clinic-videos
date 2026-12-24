@@ -16,6 +16,6 @@
     "small": {"font": "bold", "size": 42, "color": "ink", "y": 1200, "y_ads": 1180}
   },
   "audio": {"music_below_db": 16, "duck_db": 3},
-  "checks": {"max_same_picture_sec": 6, "required_text": ["個案經驗", "效果因人而異"], "avoid": []},
+  "checks": {"max_same_picture_sec": 6, "required_text": ["個案經驗", "效果因人而異", "需經醫師評估"], "avoid": []},
   "rules": []
 }

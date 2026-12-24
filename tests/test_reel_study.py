@@ -30,6 +30,8 @@ class Study(unittest.TestCase):
     def test_measures_the_film_and_lays_out_all_of_it(self):
         r = reel_study.study(self.film, self.dir / "out", every=0.1)
         self.assertEqual(r["cuts"], [3.0])
+        self.assertEqual(r["every"], 0.1)
+        self.assertGreater(r["last_frame_to_first"], 15)
         self.assertEqual(r["small_changes"], [4.5])
         self.assertEqual(r["longest_without_change"], {"seconds": 3.0, "from": 0.0})
         self.assertAlmostEqual(r["banner_px_of_1920"][0], 192, delta=20)
@@ -43,7 +45,6 @@ class Study(unittest.TestCase):
         same = self.dir / "same.mp4"
         ffmpeg("-f", "lavfi", "-i", "color=gray:s=180x320:r=30:d=2", "-pix_fmt", "yuv420p", same)
         self.assertLess(reel_study.study(same, self.dir / "same")["last_frame_to_first"], 1)
-        self.assertGreater(reel_study.study(self.film, self.dir / "film")["last_frame_to_first"], 15)
 
     def test_a_film_without_sound_and_wrong_input(self):
         silent = make(self.dir / "silent.mp4", FILM, None, seconds=2)

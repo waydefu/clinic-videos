@@ -42,6 +42,23 @@ class Sound(unittest.TestCase):
         self.assertEqual(rc.quiet_spans(levels, -40, 1.1), [])
         self.assertEqual(len(rc.quiet_spans([self.ROOM] * 50, -40, 0.6)), 1)  # until the very end
 
+    def test_holes_in_the_sound(self):
+        def talk(*holes):
+            levels = [self.TALK] * 500
+            for a, b, db in holes:
+                levels[round(a * 50):round(b * 50)] = [db] * round((b - a) * 50)
+            return levels
+        for hole, cuts, found in (((4, 4.9, -50.0), [5], 1), ((4, 4.9, -50.0), [4.5], 1), ((4, 4.9, -50.0), [3.7], 1),
+                                  ((4, 4.9, -50.0), [3.6, 5.3], 0), ((4, 4.9, -50.0), [], 0), ((4, 4.9, -44.0), [4.9], 0),
+                                  ((4, 4.18, -50.0), [4], 0), ((4, 4.4, -61.0), [], 1), ((4, 4.38, -61.0), [], 0),
+                                  ((4, 4.9, -61.0), [4], 1)):  # not twice
+            with self.subTest(hole=hole, cuts=cuts):
+                self.assertEqual(rc.sound_holes(talk(hole), cuts), [hole[:2]] * found)
+        self.assertEqual(rc.sound_holes(talk((6, 7, -90.0), (1, 1.5, -50.0)), [1.0]), [(1.0, 1.5), (6.0, 7.0)])
+
+    def test_level_of_every_step(self):
+        self.assertEqual([round(x) for x in rc.step_levels([1.0, -1.0] * 5 + [0.1] * 10 + [0.0] * 5, 10)], [0, -20, -120])
+
     def test_cut_in_a_pause_and_cut_in_a_syllable(self):
         levels = [self.TALK] * 100 + [self.ROOM] * 20 + [self.TALK] * 100
         self.assertEqual(rc.cuts_on_sound(levels, [2.2], self.TALK), [])

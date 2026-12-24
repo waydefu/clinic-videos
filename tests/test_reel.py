@@ -1,21 +1,19 @@
-"""Tests for tools/reel.py on synthetic media only (never real footage).
-
-The source clip is 640x360 at 25 fps with a 440 Hz tone that goes silent between 4.0 s and 5.0 s,
-so one edit can avoid the gap and another can put it right on a cut.
-"""
+"""Tests for tools/reel.py itself: reading times and files, `probe`, `normalize`. Synthetic media only, never real footage."""
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
-from unittest import mock
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
-import reel  # noqa: E402
+from reel_media import ffmpeg, make, reel
 
 HAVE_FFMPEG = bool(shutil.which("ffmpeg") and shutil.which("ffprobe"))
+TONE = "sine=f=440:r=48000:d={seconds}"
 
 
 class PureFunctions(unittest.TestCase):
@@ -79,167 +77,191 @@ class PureFunctions(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE_FFMPEG, "ffmpeg/ffprobe not installed")
-class Pipeline(unittest.TestCase):
+class MediaCase(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.tmp = Path(tempfile.mkdtemp(prefix="reel-test-"))
-        cls.raw = cls.tmp / "raw.mp4"
-        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y",
-                        "-f", "lavfi", "-i", "testsrc2=s=640x360:r=25:d=8",
-                        "-f", "lavfi", "-i", "sine=f=440:r=44100:d=8",
-                        "-af", "volume='if(between(t,4,5),0,0.5)':eval=frame",
-                        "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p",
-                        "-c:a", "aac", "-shortest", str(cls.raw)], check=True)
-        cls.work = cls.tmp / "work.mov"
-        reel.normalize(cls.raw, cls.work)
+        cls.addClassCleanup(shutil.rmtree, cls.tmp, ignore_errors=True)
 
-    @classmethod
-    def tearDownClass(cls):
-        shutil.rmtree(cls.tmp, ignore_errors=True)
 
-    def edit(self, name, rows, header="source,in,out,subtitle"):
-        p = self.tmp / name
-        p.write_text(header + "\n" + "\n".join(rows) + "\n", encoding="utf-8")
-        return p
+class Files(MediaCase):
+    def test_footage_is_never_written_over(self):
+        raw = make(self.tmp / "raw.mov", "testsrc2=s=64x64:r=30:d={seconds}", TONE, "-c:a", "pcm_s16le", seconds=1)
+        before = raw.read_bytes()
+        os.link(raw, self.tmp / "alias.mov")
+        for same in (raw, self.tmp / "alias.mov"):
+            with self.assertRaisesRegex(reel.ReelError, "also an input"):
+                reel.normalize(raw, same)
+        other = shutil.copy(raw, self.tmp / "other.mov")
+        with self.assertRaisesRegex(reel.ReelError, "may be original footage"):
+            reel.normalize(raw, other)
+        self.assertEqual(other.read_bytes(), before)
+        reel.normalize(raw, other, force=True)
+        reel.normalize(raw, other)  # a working file can be made again
+        self.assertEqual(raw.read_bytes(), before)
+
+    def test_nothing_is_left_behind_when_it_is_stopped(self):
+        out = self.tmp / "stopped.mp4"
+        out.write_bytes(b"the film from before")
+        with self.assertRaises(KeyboardInterrupt), reel.part_file(out) as tmp:
+            tmp.write_bytes(b"half a film")
+            raise KeyboardInterrupt
+        self.assertEqual([p.name for p in self.tmp.iterdir() if "stopped" in p.name], ["stopped.mp4"])
+        self.assertEqual(out.read_bytes(), b"the film from before")
+
+    @unittest.skipUnless(hasattr(signal, "SIGHUP"), "no SIGHUP here")
+    def test_a_closed_terminal_stops_the_work_cleanly(self):
+        big = make(self.tmp / "long.mp4", "testsrc2=s=720x1280:r=30:d={seconds}", TONE, "-c:a", "aac", seconds=12)
+        p = subprocess.Popen([sys.executable, reel.__file__, "normalize", big, self.tmp / "hup_w.mov"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_DFL))
+        until = time.monotonic() + 20
+        while p.poll() is None and not list(self.tmp.glob(".hup_w*")) and time.monotonic() < until:
+            time.sleep(0.05)
+        p.send_signal(signal.SIGHUP)
+        self.assertEqual(p.wait(20), 129)
+        self.assertEqual([f.name for f in self.tmp.iterdir() if "hup_w" in f.name], [])
+
+
+class Normalize(MediaCase):
+    def picture(self, name, filters, *options, ext="mp4", size="64x64", **keep):
+        ffmpeg("-f", "lavfi", "-i", f"color=0xE0A88A:s={size}:r=30:d=0.4,format=gbrp,"
+               f"setparams=range=pc:color_primaries=bt709:color_trc=bt709:colorspace=gbr,{filters}", *options,
+               self.tmp / f"{name}.{ext}")
+        return self.tmp / f"{name}.{ext}"
+
+    def colour(self, film):
+        return tuple(ffmpeg("-i", film, "-vf", "scale=1:1:flags=area:in_color_matrix=bt709:in_range=tv,format=rgb24",
+                            "-frames:v", "1", "-f", "rawvideo", "-"))
+
+    def assertSkin(self, got):
+        for x, want in zip(got, (0xE0, 0xA8, 0x8A)):
+            self.assertLessEqual(abs(x - want), 5, f"{got}")
 
     def test_normalize_makes_a_working_file(self):
-        self.assertIn("frame rate 25.000 is not 30", "; ".join(reel.probe(self.raw)["needs_normalize"]))
-        self.assertEqual(reel.probe(self.work)["needs_normalize"], [])
-
-    def test_cut_then_qc_passes(self):
-        e = self.edit("good.csv", ["work.mov,0.5,2.0,第一句", "work.mov,00:02.5,00:03.9,第二句｜換行",
-                                   "work.mov,5.3,7.0,"])
-        out = self.tmp / "good.mp4"
-        meta = reel.cut(e, out, zoom=1.2, loudnorm=True)
-        self.assertEqual(meta["frames"], 45 + 42 + 51)
-        self.assertEqual(meta["loudnorm"]["normalization_type"], "linear")
-        self.assertEqual(meta["cuts"], [1.5, 2.9])
-        cues = reel.parse_srt(out.with_suffix(".srt").read_text(encoding="utf-8"))
-        self.assertEqual([c["lines"] for c in cues], [["第一句"], ["第二句", "換行"]])
-        self.assertAlmostEqual(cues[1]["start"], 1.5)
-        r = reel.qc(out, out.with_suffix(".cuts.json"), out.with_suffix(".srt"))
-        self.assertTrue(r["ok"], json.dumps(r["checks"], ensure_ascii=False))
-
-    def test_qc_fails_on_silence_at_a_cut(self):
-        e = self.edit("gap.csv", ["work.mov,3.0,4.8,", "work.mov,6.0,7.0,"])
-        out = self.tmp / "gap.mp4"
-        reel.cut(e, out, loudnorm=True)
-        r = reel.qc(out, out.with_suffix(".cuts.json"))
-        got = {c["check"]: c["result"] for c in r["checks"]}
-        self.assertEqual(got["silence_at_cuts"], "FAIL")
-        self.assertFalse(r["ok"])
-
-    def test_qc_fails_without_loudness_and_on_long_subtitles(self):
-        e = self.edit("loud.csv", ["work.mov,0.5,2.0,這一行字幕明顯太長了放不進手機畫面的寬度"])
-        out = self.tmp / "loud.mp4"
-        reel.cut(e, out)
-        got = {c["check"]: c["result"] for c in reel.qc(out, out.with_suffix(".cuts.json"),
-                                                        out.with_suffix(".srt"))["checks"]}
-        self.assertEqual(got["loudness"], "FAIL")
-        self.assertEqual(got["subtitles"], "FAIL")
-        self.assertEqual(got["spec"], "PASS")
+        raw = make(self.tmp / "raw.mp4", "testsrc2=s=640x360:r=25:d={seconds}", "sine=f=440:r=44100:d={seconds}", "-c:a", "aac", seconds=2)
+        self.assertIn("frame rate 25.000 is not 30", "; ".join(reel.probe(raw)["needs_normalize"]))
+        reel.normalize(raw, self.tmp / "work.mov")
+        info = reel.probe(self.tmp / "work.mov")
+        self.assertEqual((info["needs_normalize"], info["made_by_normalize"], info["video"]["vfr"]), ([], True, False))
 
     def test_vfr_file_is_detected(self):
-        vfr = self.tmp / "vfr.mkv"
-        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
-                        "-i", "testsrc2=s=320x240:r=30:d=3", "-vf", "select='not(between(n,30,39))'",
-                        "-fps_mode", "vfr", "-c:v", "libx264", "-preset", "ultrafast", str(vfr)], check=True)
-        self.assertTrue(reel.probe(vfr)["video"]["vfr"])
-        self.assertFalse(reel.probe(self.work)["video"]["vfr"])
-
-    def test_2k_size(self):
-        e = self.edit("two_k.csv", ["work.mov,0.5,1.5,"])
-        out = self.tmp / "two_k.mp4"
-        meta = reel.cut(e, out, size=(1440, 2560), loudnorm=True)
-        self.assertEqual(meta["size"], [1440, 2560])
-        got = {c["check"]: c["result"] for c in reel.qc(out, out.with_suffix(".cuts.json"))["checks"]}
-        self.assertEqual(got["spec"], "PASS")
-
-    def test_edit_list_errors(self):
-        cases = [(["work.mov,2.0,1.0,"], "must be after"),
-                 (["raw.mp4,0,1,"], "reel normalize"),
-                 (["work.mov,0,99,"], "past the end"),
-                 (["missing.mov,0,1,"], "file not found")]
-        for rows, msg in cases:
-            with self.subTest(msg=msg), self.assertRaisesRegex(reel.ReelError, msg):
-                reel.load_edit(self.edit("bad.csv", rows))
-        # a comma or a quote in a subtitle must not cut the text short or swallow the next row
-        for rows, msg in ((["work.mov,0,1,吸氣,吐氣"], "more values than columns"),
-                          (['work.mov,0,1,"吸氣', "work.mov,1,2,吐氣"], "double quote"),
-                          (["work.mov,0:75,1:20,"], "go up to 59")):
-            with self.subTest(msg=msg), self.assertRaisesRegex(reel.ReelError, msg):
-                reel.load_edit(self.edit("text.csv", rows))
-        with self.assertRaisesRegex(reel.ReelError, "missing column"):
-            reel.load_edit(self.edit("nocol.csv", ["work.mov,0"], header="source,in"))
-        with self.assertRaisesRegex(reel.ReelError, "appear twice"):
-            reel.load_edit(self.edit("twice.csv", ["work.mov,0,1,一,二"], header="source,in,out,subtitle,subtitle"))
-        with self.assertRaisesRegex(reel.ReelError, "no value for out"):
-            reel.load_edit(self.edit("short.csv", ["work.mov,1"]))
-        big5 = self.tmp / "big5.csv"
-        big5.write_bytes("source,in,out,subtitle\nwork.mov,0,1,呼吸\n".encode("cp950"))
-        with self.assertRaisesRegex(reel.ReelError, "not UTF-8"):
-            reel.load_edit(big5)
-
-    def test_edit_list_as_spreadsheets_write_it(self):
-        p = self.tmp / "sheet.csv"
-        p.write_bytes("\ufeff Source ,In,OUT,Note,subtitle\r\nwork.mov,0,1,,\"一,二\"\r\n,,,,\r\nwork.mov,1:01,1:02,,\r\n"
-                      .encode())
-        with self.assertRaisesRegex(reel.ReelError, r"sheet.csv:4: .*past the end"):  # the line, not the row number
-            reel.load_edit(p)
-        p.write_bytes(p.read_bytes().replace(b"1:01,1:02", b"2,3"))
-        self.assertEqual([(s["line"], s["frames"], s["subtitle"]) for s in reel.load_edit(p)],
-                         [(2, 30, "一,二"), (4, 30, "")])
-
-    def test_each_end_rounds_to_its_own_frame(self):
-        segs = reel.load_edit(self.edit("round.csv", ["work.mov,0.05,0.50,", "work.mov,1.0167,2.0167,"]))
-        # 0.05 s is frame 1.5 -> 2 and 0.50 s is frame 15: 13 frames ending exactly at 0.5 s
-        self.assertEqual([(round(s["in"] * 30), s["frames"]) for s in segs], [(2, 13), (31, 30)])
-
-    def test_out_is_checked_against_the_picture_not_the_file(self):
-        for ext in ("mov", "mkv"):  # Matroska has no stream duration, only a DURATION tag
-            with self.subTest(ext=ext):
-                longa = self.tmp / f"longa.{ext}"
-                subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y",
-                                "-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=3",
-                                "-f", "lavfi", "-i", "sine=f=440:r=48000:d=4",
-                                "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-g", "30",
-                                "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709",
-                                "-metadata", f"comment={reel.WORK_MARK}",
-                                "-c:a", "pcm_s16le", "-ac", "2", str(longa)], check=True)
-                info = reel.probe(longa)
-                self.assertEqual(info["needs_normalize"], [])
-                self.assertAlmostEqual(info["video"]["duration"], 3.0, places=2)
-                with self.assertRaisesRegex(reel.ReelError, "past the end of the picture"):
-                    reel.load_edit(self.edit(f"longa_{ext}.csv", [f"longa.{ext},2.5,3.6,"]))
-
-    def test_loudnorm_on_a_silent_cut_is_an_input_error(self):
-        mute = self.tmp / "mute.mov"
-        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
-                        "-i", "testsrc2=s=320x240:r=30:d=2", "-c:v", "libx264", "-preset", "ultrafast",
-                        "-pix_fmt", "yuv420p", str(self.tmp / "mute_raw.mp4")], check=True)
-        reel.normalize(self.tmp / "mute_raw.mp4", mute)  # adds a silent track
-        with self.assertRaisesRegex(reel.ReelError, "the cut is silent"):
-            reel.cut(self.edit("mute.csv", ["mute.mov,0,1.5,"]), self.tmp / "mute.mp4", loudnorm=True)
-
-    def test_loudnorm_threshold_at_its_default_stays_linear(self):
-        real = reel.measure_loudness
-
-        def at_default(segs):  # loudnorm reads measured_thresh=-70 as "not given"
-            return {**real(segs), "input_thresh": "-70.00"}
-        with mock.patch.object(reel, "measure_loudness", at_default):
-            # 3 s or longer: loudnorm runs anything shorter in linear mode whatever it is given
-            meta = reel.cut(self.edit("thr.csv", ["work.mov,0.0,3.9,"]), self.tmp / "thr.mp4", loudnorm=True)
-        self.assertEqual(meta["loudnorm"]["normalization_type"], "linear")
+        ffmpeg("-f", "lavfi", "-i", "testsrc2=s=320x240:r=30:d=3", "-vf", "select='not(between(n,30,39))'", "-fps_mode", "vfr",
+               "-c:v", "libx264", "-preset", "ultrafast", self.tmp / "vfr.mkv")
+        self.assertTrue(reel.probe(self.tmp / "vfr.mkv")["video"]["vfr"])
 
     def test_qc_without_video_is_an_input_error(self):
-        wav = self.tmp / "aonly.m4a"
-        subprocess.run(["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-y", "-f", "lavfi",
-                        "-i", "sine=f=440:d=1", "-c:a", "aac", str(wav)], check=True)
-        self.assertEqual(reel.main(["qc", str(wav)]), 2)
+        ffmpeg("-f", "lavfi", "-i", "sine=f=440:d=1", "-c:a", "aac", self.tmp / "aonly.m4a")
+        self.assertEqual(reel.main(["qc", str(self.tmp / "aonly.m4a")]), 2)
 
-    def test_cli_exit_codes(self):
-        self.assertEqual(reel.main(["cut", str(self.edit("e.csv", ["work.mov,2,1,"])),
-                                    "-o", str(self.tmp / "x.mp4")]), 2)
+    def test_colours_survive(self):
+        cases = {"709": ("zscale=m=bt709:r=tv,format=yuv420p", []),
+                 "601": ("zscale=m=smpte170m:p=smpte170m:r=tv,format=yuv420p", []),
+                 "full": ("zscale=m=bt709:r=pc,format=yuvj420p", []),
+                 "p3": ("zscale=m=bt709:p=smpte432:r=tv,format=yuv420p", [])}
+        for name, (filters, options) in cases.items():
+            with self.subTest(source=name):
+                src = self.picture(name, filters, "-c:v", "libx264", "-crf", "4", *options)
+                r = reel.normalize(src, self.tmp / f"{name}_w.mov")
+                self.assertEqual(r["result"]["needs_normalize"], [])
+                self.assertSkin(self.colour(self.tmp / f"{name}_w.mov"))
+
+    def test_hdr_is_tone_mapped_and_unclear_colour_is_asked_about(self):
+        hlg = "zscale=t=arib-std-b67:p=bt2020:m=bt2020nc:r=tv:npl=203,format=yuv420p10le"
+        encode = ["-c:v", "libx264", "-crf", "8"]
+        named = self.picture("hlg", hlg, *encode)
+        self.assertTrue(reel.probe(named)["video"]["hdr"])
+        reel.normalize(named, self.tmp / "hlg_w.mov")
+        want = self.colour(self.tmp / "hlg_w.mov")
+        self.assertTrue(want[0] > want[1] > want[2])
+        unnamed = self.picture("unnamed", hlg + ",setparams=color_trc=unknown", *encode)
+        with self.assertRaisesRegex(reel.ReelError, "--transfer hlg"):
+            reel.normalize(unnamed, self.tmp / "unnamed_w.mov")
+        reel.normalize(unnamed, self.tmp / "unnamed_w.mov", transfer="hlg")
+        self.assertEqual(self.colour(self.tmp / "unnamed_w.mov"), want)
+
+    def test_dolby_vision_uses_the_ordinary_picture_inside(self):
+        v = {"dolby_vision": True, "color_transfer": "unknown", "color_primaries": "unknown", "color_space": "unknown",
+             "pix_fmt": "yuv420p10le", "full_range": False, "avg_frame_rate": "30", "r_frame_rate": "30",
+             "pixel_aspect": "1:1", "width": 1080, "height": 1920}
+        for base, word in ((1, "tin=smpte2084"), (4, "tin=arib-std-b67"), (2, "format=yuv420p")):
+            self.assertIn(word, reel.picture_filters({**v, "dolby_vision_base": base}))
+        with self.assertRaisesRegex(reel.ReelError, "Dolby Vision"):
+            reel.picture_filters({**v, "dolby_vision_base": 0})
+
+    def test_frames_are_dropped_before_and_repeated_after_the_slow_colour_step(self):
+        v = {"dolby_vision": False, "dolby_vision_base": None, "color_transfer": "arib-std-b67", "pixel_aspect": "1:1",
+             "color_primaries": "bt2020", "color_space": "bt2020nc", "pix_fmt": "yuv420p10le", "full_range": False,
+             "width": 1080, "height": 1920}
+        self.assertTrue(reel.picture_filters({**v, "avg_frame_rate": "60", "r_frame_rate": "60"}).startswith("fps=30,"))
+        self.assertTrue(reel.picture_filters({**v, "avg_frame_rate": "24", "r_frame_rate": "24"}).endswith(",fps=30"))
+
+    def test_pixels_become_square(self):
+        src = self.picture("wide", "setsar=4/3,format=yuv420p", "-c:v", "libx264", size="96x72")
+        v = reel.normalize(src, self.tmp / "wide_w.mov")["result"]["video"]
+        self.assertEqual((v["width"], v["height"], v["pixel_aspect"]), (128, 72, "1:1"))
+
+    def test_odd_sizes(self):
+        ffmpeg("-f", "lavfi", "-i", "testsrc=s=61x81:r=30:d=0.5", "-c:v", "libx264", "-pix_fmt", "yuv444p",
+               self.tmp / "odd.mkv")
+        v = reel.normalize(self.tmp / "odd.mkv", self.tmp / "odd_w.mov")["result"]["video"]
+        self.assertEqual((v["width"], v["height"]), (60, 80))
+
+    def test_cover_picture_is_not_the_film(self):
+        ffmpeg("-f", "lavfi", "-i", TONE.format(seconds=1), "-f", "lavfi", "-i", "color=red:s=64x64:r=1:d=1",
+               "-map", "0", "-map", "1", "-c:v", "mjpeg", "-frames:v", "1", "-disposition:v:0", "attached_pic",
+               self.tmp / "cover.m4a")
+        self.assertIn("no video stream", reel.probe(self.tmp / "cover.m4a")["needs_normalize"])
+        with self.assertRaisesRegex(reel.ReelError, "no video stream"):
+            reel.qc(self.tmp / "cover.m4a")
+
+    def test_second_audio_track_is_reported(self):
+        ffmpeg("-f", "lavfi", "-i", "color=gray:s=64x64:r=30:d=1", "-f", "lavfi", "-i", "anullsrc=d=1", "-f", "lavfi",
+               "-i", TONE.format(seconds=1), "-map", "0", "-map", "1", "-map", "2", self.tmp / "two.mov")
+        self.assertIn("2 audio tracks", " ".join(reel.normalize(self.tmp / "two.mov", self.tmp / "two_w.mov")["warnings"]))
+
+    def test_private_tags_stay_behind(self):
+        raw = make(self.tmp / "tags.mov", "color=gray:s=64x64:r=30:d={seconds}", TONE, "-c:a", "aac",
+                   "-movflags", "use_metadata_tags", "-metadata", "title=somebody", "-metadata",
+                   "com.apple.quicktime.location.ISO6709=+00.0000+000.0000/", "-metadata:s:a", "title=somebody",
+                   seconds=1.2)
+        self.assertIn("somebody", json.dumps(reel.ffprobe(raw)))
+        reel.normalize(raw, self.tmp / "tags_w.mov")
+        text = json.dumps(reel.ffprobe(self.tmp / "tags_w.mov"))
+        self.assertNotIn("somebody", text)
+        self.assertNotIn("ISO6709", text)
+
+    def test_one_dead_microphone_channel_is_filled(self):
+        raw = make(self.tmp / "left.mov", "color=gray:s=64x64:r=30:d={seconds}", TONE, "-af", "pan=stereo|c0=c0",
+                   "-c:a", "pcm_s16le", seconds=1.2)
+        r = reel.normalize(raw, self.tmp / "left_w.mov")
+        self.assertIn("only the left channel", " ".join(r["warnings"]))
+        right = ffmpeg("-i", self.tmp / "left_w.mov", "-af", "pan=mono|c0=c1", "-f", "s16le", "-")
+        self.assertGreater(max(right), 0)
+
+    def test_doubtful_footage_is_reported(self):
+        raw = make(self.tmp / "clip.mov", "testsrc2=s=64x64:r=30:d={seconds}", TONE, "-af", "volume=30dB",
+                   "-c:a", "pcm_s16le", seconds=2)
+        self.assertIn("clipped", " ".join(reel.normalize(raw, self.tmp / "clip_w.mov")["warnings"]))
+        data = bytearray(raw.read_bytes())
+        at = data.index(b"mdat") + 2000
+        data[at:at + 3000] = bytes(b ^ 0x5a for b in data[at:at + 3000])
+        (self.tmp / "hurt.mov").write_bytes(data)
+        self.assertIn("damaged", " ".join(reel.normalize(self.tmp / "hurt.mov", self.tmp / "hurt_w.mov")["warnings"]))
+
+    def test_chapters_stay_behind(self):
+        (self.tmp / "ch.txt").write_text(";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=900\ntitle=somebody\n")
+        raw = make(self.tmp / "ch0.mp4", "color=gray:s=64x64:r=30:d={seconds}", TONE, "-c:a", "aac", seconds=1)
+        ffmpeg("-i", raw, "-i", self.tmp / "ch.txt", "-map_chapters", "1", "-c", "copy", self.tmp / "ch.mp4")
+        self.assertIn(b"somebody", (self.tmp / "ch.mp4").read_bytes())
+        reel.normalize(self.tmp / "ch.mp4", self.tmp / "ch_w.mov")
+        self.assertNotIn(b"somebody", (self.tmp / "ch_w.mov").read_bytes())
+
+    def test_transport_stream_timestamps_are_read(self):
+        """ffprobe prints a comma after each time in .ts files; without a time the VFR test silently passed."""
+        ts = make(self.tmp / "cam.ts", "testsrc2=s=64x64:r=30:d={seconds}", TONE, "-c:a", "aac", seconds=2)
+        self.assertIsNotNone(reel.pts_jitter(ts))
+        self.assertIn("picture starts at", " ".join(reel.probe(ts)["needs_normalize"]))
 
 
 if __name__ == "__main__":

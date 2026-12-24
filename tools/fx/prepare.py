@@ -5,7 +5,8 @@
   prepare.py PHOTO OUT.png --photo                                            one photo, cut out (needs setup.py --photos)
 
 Writes OUT_DIR/NNNNNN.jpg and a_NNNNNN.png. Frame n shows second n / 30 of the footage.
-Frames that are there already are kept, so more ranges can be added later. HLG phone footage gets a natural Rec.709 look.
+Frames that are there already are kept, so more ranges can be added later. HLG phone footage gets a natural Rec.709 look; of other
+HDR footage make a working file with `reel.py normalize` first and prepare that one.
 OUT_DIR/look.json says which footage and which look the frames have: other footage or another look needs its own folder.
 """
 import argparse
@@ -21,7 +22,10 @@ import cv2
 import numpy as np
 import onnxruntime as ort
 
-FPS = 30
+sys.path.append(str(Path(__file__).resolve().parents[1]))
+import reel  # noqa: E402
+
+FPS = reel.FPS
 MODELS = Path(os.environ.get("FX_MODEL_DIR") or Path.home() / ".local" / "share" / "fx-models")
 
 
@@ -32,9 +36,16 @@ def seconds(text: str) -> tuple[float, float]:
     return a, b
 
 
-def transfer(path: Path) -> str:
-    return subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=color_transfer", "-of", "csv=p=0", str(path)],
-                          capture_output=True, text=True, check=True).stdout.strip().strip(",")
+def is_hlg(path: Path) -> bool:
+    """HLG is what the look below is made for. Ordinary video needs none; any other HDR would come out grey, without a word."""
+    v = reel.probe(path)["video"]
+    if v is None:
+        raise SystemExit(f"{path} has no picture")
+    if hlg := v["color_transfer"] == reel.HDR_TRANSFERS["hlg"]:
+        return hlg
+    if v["hdr"] or v["color_primaries"] == "bt2020":
+        raise SystemExit(f"{path} is HDR of another kind ({v['color_transfer']}): make a working file of it with reel.py normalize and prepare that one")
+    return False
 
 
 def natural_lut(out: Path, mix: float = .65, gamma: float = 1.08, sat: float = 1.05) -> None:
@@ -82,6 +93,10 @@ def frames(src: Path, out: Path, a: float, b: float, lut: str) -> None:
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-y", "-ss", str(max(0, (first - early - .5) / FPS)), "-i", str(src), "-an", "-frames:v", str(count),
                     "-vf", f"fps={FPS},trim=start_frame={early},setpts=PTS-STARTPTS,{look}scale=out_color_matrix=bt601:out_range=pc,format=yuvj444p", "-q:v", "2",
                     "-start_number", str(first), str(out / "%06d.jpg")], check=True)
+    if got := next((k for k in range(count) if not (out / f"{first + k:06d}.jpg").is_file()), None):
+        print(f"{a:g}-{b:g}: {src} ends at {(first + got) / FPS:.2f} s, there are no frames after that", file=sys.stderr)
+    elif got == 0:
+        raise SystemExit(f"{a:g}-{b:g}: {src} has no picture at {a:g} s (it is {reel.probe(src)['duration']:.2f} s long)")
 
 
 def people(out: Path, threads: int) -> int:
@@ -141,7 +156,7 @@ def main() -> int:
     a.out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=a.out) as tmp:
         lut = ""
-        if transfer(a.src) == "arib-std-b67":
+        if is_hlg(a.src):
             natural_lut(Path(tmp) / "hlg.cube")
             lut = str(Path(tmp) / "hlg.cube").replace("\\", "/").replace(":", "\\:")
         same_look(a.src, a.out, Path(tmp) / "hlg.cube" if lut else None)
