@@ -578,7 +578,7 @@ class Timeline:
             if not 0 <= start < self.frames:
                 raise fail(where, "starts outside the film")
             sfx.append({"src": self._source(m.get("src"), ("sound",), where), "start": start,
-                        "gain": number(m, "gain_db", where, 0.0, -40, 20), "sec": number(m, "sec", where, 5.0, 0.02, 30)})
+                        "gain": number(m, "gain_db", where, 0.0, -40, 20), "sec": number(m, "sec", where, 30.0, 0.02, 30)})
         return music, sfx
 
 

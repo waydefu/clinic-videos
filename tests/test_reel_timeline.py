@@ -175,6 +175,13 @@ class Sound(RenderCase):
         with self.assertRaisesRegex(reel.ReelError, "no sound at all"):
             self.render()
 
+    def test_a_long_effect_plays_to_its_end(self):
+        ffmpeg("-f", "lavfi", "-i", "sine=f=300:r=48000:d=7", self.dir / "air.wav")
+        self.edit["sources"]["m"] = {"path": "air.wav"}
+        self.edit["sequence"] = [self.clip("a", 0, 7.5, audio={"mode": "mute"})]
+        self.edit["audio"] = {"sfx": [{"src": "m", "at": 0}]}
+        self.assertGreater(self.loud(self.render()[0], 6.2), 1000)
+
     def test_a_change_of_level_inside_one_take_is_smooth(self):
         self.edit["sequence"] = [self.clip("a", 0, 2), self.clip("b", 2, 4, audio={"gain_db": 1})]
         film, _ = self.render()

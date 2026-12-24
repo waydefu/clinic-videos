@@ -66,7 +66,7 @@ python3 ../../tools/reel.py render timeline.v01.json                 # 1080×192
 ### `audio`
 
 - `music`：`src`、`in`、`at`、`until`、`gain_db`、`fade_in`、`fade_out`、`loop`。大小是**相對於人聲**自動算的：品牌設定的 `music_below_db`，有人說話時再低 `duck_db`；`gain_db` 是這一首的微調。音樂不夠長又沒有 `loop` 會報錯。
-- `sfx`：`src`、`at`（要在片子裡）、`gain_db`、`sec`（最多用幾秒）。
+- `sfx`：`src`、`at`（要在片子裡）、`gain_db`、`sec`（最多用幾秒；不寫就放完整個檔，上限 30 秒）。
 - 整支片最後調到 −15 LUFS，峰值不超過 −1 dBTP，不必自己設定。
 
 ### 字幕表（CSV）
