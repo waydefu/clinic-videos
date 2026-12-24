@@ -1,0 +1,30 @@
+{
+  "format": "clinic-videos/timeline@1",
+  "case": "範本",
+  "version": 1,
+  "brief": "brief.md",
+  "brand": "../_brands/客戶代號/brand.json",
+  "output": {"use": "organic", "speed": 1.0, "min_sec": 20, "max_sec": 60, "note": "要投廣告時 use 改成 meta_ads 或 youtube_ads；max_sec 照業主或平台給的上限改"},
+  "sources": {
+    "talk": {"path": "work/talk.mov"},
+    "side": {"path": "work/side.mov"},
+    "photo": {"path": "stills/photo.jpg"},
+    "music": {"path": "../_brands/客戶代號/assets/music.wav", "license": "寫明來源與授權"}
+  },
+  "sequence": [
+    {"id": "hook", "section": "hook", "type": "clip", "src": "talk", "in": 41.2, "out": 44.0, "framing": {"zoom": 1.15}, "why": "本人說出最具體的困擾，第 1 秒就懂主題"},
+    {"id": "q1", "section": "body", "type": "card", "background": "card", "sec": 2.2, "texts": [{"text": "範例問句｜寫在這裡？", "style": "card"}], "why": "換段，讓人想知道答案；下一段就是回答"},
+    {"id": "s1", "section": "body", "type": "clip", "src": "talk", "in": 12.4, "out": 17.0, "why": "交代生活情境"},
+    {"id": "s2", "section": "body", "type": "clip", "src": "talk", "in": 17.0, "out": 21.6, "framing": {"zoom": 1.2, "dy": -0.03}, "why": "同一段話，換近一點的框讓畫面有變化"},
+    {"id": "s3", "section": "body", "type": "clip", "src": "side", "in": 30.0, "out": 36.0, "audio": {"lead": 0.4}, "why": "換側面機位，聲音先進來"},
+    {"id": "end", "section": "cta", "type": "card", "full": true, "background": "card", "sec": 4, "texts": [{"text": "個案經驗｜效果因人而異｜需經醫師評估", "style": "card"}], "why": "警語與片尾"}
+  ],
+  "cover": [
+    {"src": "photo", "over": {"item": "s1", "from": 14.0, "to": 16.2}, "framing": {"push": 0.08}, "why": "說到什麼就看到什麼，也蓋住長鏡頭"}
+  ],
+  "overlays": [
+    {"type": "text", "text": "開頭大字寫這裡", "style": "hook", "at": 0, "sec": 2.6, "why": "靜音也看得懂主題"}
+  ],
+  "audio": {"music": [{"src": "music", "at": 0, "fade_out": 1.5, "loop": true}]},
+  "captions": {"mode": "generate", "file": "captions.csv"}
+}

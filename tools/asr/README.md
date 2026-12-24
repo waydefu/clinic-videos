@@ -1,46 +1,31 @@
-# 語音辨識與剪點小工具
+# 本機語音辨識
 
-2026-12-20／21 實際剪片時用過的小程式。上傳時只把模型位置、輸入檔和檔案起點改成參數，計算方式沒動。方法與實測見 [DESIGN](../../docs/DESIGN.md) 第 10 節。
-
-這是固定指令做好之前的零件，還不是 `reel` 的一部分。
-
-## 檔案
-
-| 檔案 | 做什麼 | 用法 |
-|---|---|---|
-| `asr.py` | 整段辨識，印出文字和每個字的起點秒數 | `asr.py 起點秒 檔.wav [起點秒 檔.wav ...]` |
-| `probe.py events` | 短窗口滑動辨識，用來找笑聲 | `probe.py events 檔 檔案起點秒 開始 結束 0.6 0.1` |
-| `probe.py rms` | 每 10 毫秒的音量，用來找字與字之間最安靜處 | `probe.py rms 檔 檔案起點秒 開始 結束` |
-| `scan_cut.py` | 逐毫秒找最不明顯的接點（波形、音量、頻譜、停頓、節拍） | `scan_cut.py 檔.wav 檔案起點秒 交叉淡化秒 A起 A迄 B起 B迄 前字結束 後字開始 目標停頓 一拍秒數` |
-| `join_check.py` | 量接點附近的音量凹陷和頻譜跳動 | `join_check.py 檔.wav 接點秒 [標籤]` |
-
-## 環境
-
-- Python 3.12.3；`sherpa-onnx==2.0.4`、`numpy` 2.5.5、`soundfile` 0.14.0（只裝預先編好的套件）。
-- 模型 `sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2025-09-09`，從 k2-fsa/sherpa-onnx 的 GitHub 發行頁下載。
-- 壓縮檔 SHA-256：`7305f7905bfcf77fa0b39388a313f3da35c68d971661a65475b56fb2162c8e63`
-- 在 PRoot 解壓要加 `--no-same-permissions --no-same-owner`。
-
-辨識用的聲音先轉成 16 kHz 單聲道：
+`reel` 的 `transcribe`、`relisten`、`voices`、`second-ear`、`pieces` 要先在這裡裝套件和模型。安裝時要連網路。辨識全在這台電腦上做，聲音不上傳。
 
 ```bash
-ffmpeg -v error -nostdin -threads 1 -ss 起點 -t 長度 -i 影片 -vn -ac 1 -ar 16000 -c:a pcm_s16le -y 輸出.wav
+python3 tools/asr/setup.py             # 平常用的
+python3 tools/asr/setup.py --dialect   # 再加聽得懂台語的模型，second-ear 和 pieces 要用
 ```
 
-`scan_cut.py` 要 48 kHz 立體聲 WAV。
+| 裝什麼 | 放哪裡 | 大小 |
+| --- | --- | --- |
+| Python 環境：`sherpa-onnx` 2.0.4、`numpy`、`opencc-python-reimplemented` 0.1.7 | `~/.local/share/asr-venv` | 約 200 MB |
+| 聽寫模型 SenseVoice `int8-2024-07-17` | `~/.local/share/asr-models/sv` | 下載 163 MB |
+| 分辨聲音的模型 CAM++ | `~/.local/share/asr-models/voice` | 28 MB |
+| 台語也聽得懂的模型 FireRedASR2（只有 `--dialect` 才裝） | `~/.local/share/asr-models/dialect` | 下載 841 MB，解開 1.2 GB |
 
-模型預設放在 `~/.local/share/asr-models/sv`（要有 `model.int8.onnx` 和 `tokens.txt`），放別處就設環境變數 `ASR_MODEL_DIR`。程式用裝了上述套件的 Python 執行，例如 `~/.local/share/asr-venv/bin/python -I tools/asr/asr.py 0 輸出.wav`。
+- 模型從 k2-fsa/sherpa-onnx 的 GitHub 發行頁下載，用 SHA-256 核對。
+- 可以重跑：缺什麼補什麼；`sv` 裡如果是別版模型，會換成上表這一版。
+- 換位置用環境變數 `ASR_VENV`、`ASR_MODEL_DIR`（指 `sv` 資料夾，另外兩個放它旁邊）。`ASR_PYTHON` 指定跑辨識的 Python。
+- `worker.py` 由 `tools/reel_listen.py` 呼叫：讀一個 JSON 要求，回一個 JSON。要求有三種：聲音轉文字、聲紋、簡繁轉換。
 
-## 寫成固定指令時要改的地方
+不用較新的 `2025-09-09` 版：沒有標點，錯字也比較多，量過的數字見 [DESIGN](../../docs/DESIGN.md) §10。
 
-1. 輸出是給人看的文字，要改成 JSON 才好接後面的檢查。
-2. `asr.py` 的 `use_itn=True` 會把數字和標點正規化；`probe.py` 沒開。逐字對稿時要注意兩者文字可能不同。
-3. 沒有自動化測試，參數錯誤時只會直接報 Python 例外。
+已知限制：
 
-## 已知限制
-
-- `event` 標籤在實際素材上一律是 `Speech`，不能用來找笑聲。有用的是短窗口的文字：笑聲會變成「好好好」「呵呵」。那也可能是真的在說「好」，要對照前後文。
-- 只有每個字的起點，沒有結束時間；字尾要用音量曲線找。
-- 語言標籤可能標錯（中文測試檔會標成 `yue`），文字仍正確。
-- 辨識正確不代表聽起來自然，最後仍要人聽。
-- 逐字稿屬於受訪者資料，不貼進 issue、PR 或倉庫。
+- 出來的是草稿。名字、數字、同音字、專業詞要懂內容的人看過。
+- 有標點的地方會分行，所以字幕草稿有很短的行，要自己併。
+- 每個字只有開始時間，沒有結束時間。剪點要用 `reel joints` 看音量。
+- 台語模型只給文字，不給時間。兩個模型都不能當證據，聽不清的話請會的人聽。
+- 不會標出笑聲。
+- 逐字稿是受訪者的資料，不貼進 issue、PR 或倉庫。
