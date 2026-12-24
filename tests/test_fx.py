@@ -60,6 +60,13 @@ class Kit(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "new folder"):
                 prepare.same_look(src, out, lut)
 
+    def test_the_shadow_of_a_sticker_fades_out_before_its_edge(self):
+        import fxkit as fx
+        import numpy as np
+        for line, drop in ((12, 14), (6, 30), (22, 8)):
+            a = fx.sticker(np.ones((60, 90, 4), np.float32), line=line, drop=drop)[..., 3]
+            self.assertLess(max(a[0].max(), a[-1].max(), a[:, 0].max(), a[:, -1].max()), .004, (line, drop))
+
     def test_a_layer_lands_where_the_camera_says(self):
         import fxkit as fx
         import numpy as np

@@ -236,7 +236,7 @@ def shift(a: np.ndarray, dx: float, dy: float, edge: int = cv2.BORDER_CONSTANT) 
 
 def sticker(s: np.ndarray, line: int = 12, color: str = "#FFFFFF", shadow: float = .28, drop: int = 14) -> np.ndarray:
     """White edge and a light shadow, like a sticker."""
-    s = pad(s, line * 2 + drop)
+    s = pad(s, line + drop + math.ceil(drop * 2.4))  # room for the whole shadow: cut short it shows a straight edge
     edge = grow(s[..., 3], line)
     dark = soft(shift(edge, drop // 3, drop), drop * .8) * shadow
     return stack(tint(dark, "#24382B"), tint(edge, color), s)
