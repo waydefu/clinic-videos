@@ -1,7 +1,7 @@
 export const meta = {
   name: 'film-review',
   description: 'Two independent reviewers look at a finished clinic film: law and quality, and a picky viewer',
-  whenToUse: 'After a preview or final film has passed `reel qc`. Run `reel study` and `reel relisten` on it first; see docs/PRODUCER.md 3.5.',
+  whenToUse: 'After a preview or final film has passed `reel qc`. Run `reel study` and `reel relisten` on it first; see docs/WORKFLOW.md, step 6.',
   phases: [{ title: 'Review', detail: 'law and quality; picky viewer', model: 'sonnet' }],
 }
 
@@ -43,12 +43,12 @@ ${a.srt ? `字幕：${a.srt}\n` : ''}${a.relisten ? `重新辨識的結果：${a
 const REVIEWERS = [
   {
     key: 'law',
-    prompt: `照 docs/PRODUCER.md §3.5「法規與品管」那段題目審這支片。總覽圖已經做好，不必再跑 reel sheet。
+    prompt: `照 docs/WORKFLOW.md 步驟 6「法規與品管」那段題目審這支片。總覽圖已經做好，不必再跑 reel sheet。
 ${a.required && a.required.length ? `業主要求（逐條核對有沒有做到，沒做到算一定要改）：\n${a.required.map(r => `- ${r}`).join('\n')}\n` : ''}`,
   },
   {
     key: 'viewer',
-    prompt: '照 docs/PRODUCER.md §3.5「挑剔觀眾」那段題目看這支片。除了題目，不要讀倉庫裡其他文件。must 一律填 false，除非第 1 秒看不懂、或有一段會讓大多數人滑走。\n',
+    prompt: '照 docs/WORKFLOW.md 步驟 6「挑剔觀眾」那段題目看這支片。除了題目，不要讀倉庫裡其他文件。must 一律填 false，除非第 1 秒看不懂、或有一段會讓大多數人滑走。\n',
   },
 ]
 

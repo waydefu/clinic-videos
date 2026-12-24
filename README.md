@@ -2,7 +2,7 @@
 
 用程式剪輯診所衛教與受訪短片的工具，以及這些影片的腳本與分鏡。
 
-把素材、業主要求和往期影片交給代理團隊，代理照 [docs/PRODUCER.md](docs/PRODUCER.md) 剪到成片，人只審最後的片子。`tools/reel.py` 負責機械的部分：素材預檢、本機語音辨識、照剪輯清單檔輸出有版型、字幕、配樂的直式短片、自動品管。用法見 [docs/reel.md](docs/reel.md)，設計決定與實測見 [docs/DESIGN.md](docs/DESIGN.md)。
+把素材、業主要求和往期影片交給代理團隊，代理照 [docs/WORKFLOW.md](docs/WORKFLOW.md) 剪到成片，人只審最後的片子。`tools/reel.py` 負責機械的部分：素材預檢、本機語音辨識、照剪輯清單檔輸出有版型、字幕、配樂的直式短片、自動品管。用法見 [docs/reel.md](docs/reel.md)，設計決定與實測見 [docs/DESIGN.md](docs/DESIGN.md)。
 
 ## 目錄
 

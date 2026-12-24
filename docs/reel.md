@@ -4,7 +4,7 @@
 
 有兩種用法：
 
-- **做成片**：`render` 照剪輯清單檔和品牌設定，輸出有版型、字幕、字卡、輔助畫面、配樂的成片並自動品管。格式見 [TIMELINE](TIMELINE.md)，整個流程見 [PRODUCER](PRODUCER.md)。
+- **做成片**：`render` 照剪輯清單檔和品牌設定，輸出有版型、字幕、字卡、輔助畫面、配樂的成片並自動品管。格式見 [TIMELINE](TIMELINE.md)，整個流程見 [WORKFLOW](WORKFLOW.md)。
 - **只要粗剪**：`cut` 照一張簡單的 CSV 剪接，沒有字和配樂。下面第 3、4 步說的是這個。
 
 特效片（去背、淺景深、3D 示意）的畫面另外畫，再交給 `render`，見 [FX](FX.md)。
