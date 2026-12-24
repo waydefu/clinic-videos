@@ -1,4 +1,4 @@
-"""The parts of `reel transcribe` and `reel relisten` that do not need the recognizer itself."""
+"""The parts of `reel transcribe`, `reel pieces` and `reel relisten` that do not need the recognizer itself."""
 import contextlib
 import csv
 import subprocess
@@ -122,6 +122,28 @@ class Listen(unittest.TestCase):
         self.assertIn("下午一起", r["check"][0]["second_ear"])
         self.assertEqual(ask.call_args_list[0].args[0]["model"], "dialect")
         self.assertEqual(len(ask.call_args_list[0].args[0]["chunks"]), 2)  # neighbours are heard together
+
+    def edit(self, *clips):
+        """Stand in for a checked edit file: (id, first frame, last frame, joined, has sound)."""
+        src = {"name": "a", "path": Path("a.mov")}
+        items = [{"id": n, "src": src, "first": a, "last": b, "speed": 1.0, "start": a, "joined": j,
+                  "audio": {"lead": 0.0, "tail": 0.1} if on else None} for n, a, b, j, on in clips]
+        return mock.Mock(items=items, path=Path("timeline.v01.json"))
+
+    def test_pieces_are_heard_alone_and_a_leftover_at_a_cut_is_named(self):
+        table = self.table("a,0,2,（那天）我錄下來了,say", "a,4,6,訪問者：為什麼,ask", "a,8,10,很好,say")
+        first = {"sv": ["喔我錄下來了", "為什麼", "很"], "dialect": ["哦我錄下來了", "為什麼呢", "很"]}
+        ask = self.hear(lambda q: {"chunks": [{"text": x} for x in first[q["model"]]]} if q["op"] == "hear" else {"texts": q["texts"]})
+        edit = self.edit(("one", 0, 30, False, True), ("one_b", 30, 60, True, True), ("quiet", 60, 90, True, False),
+                         ("two", 120, 180, False, True), ("three", 240, 300, False, True))
+        r = rl.pieces(edit, table)
+        self.assertEqual([(p["id"], p["in"], p["out"]) for p in r["pieces"]], [("one", 0, 2.1), ("two", 4, 6.1), ("three", 8, 10.1)])
+        # an extra word that only one of the models hears is not named
+        self.assertEqual([p["check"] for p in r["pieces"]], [["extra sound at the beginning"], [], ["missing words at the end"]])
+        self.assertEqual(ask.call_args_list[0].args[0]["chunks"][1], [4 * rl.RATE, round(6.1 * rl.RATE)])
+        self.assertNotIn("check", rl.pieces(edit)["pieces"][0])  # without captions a person compares
+        with self.assertRaisesRegex(reel.ReelError, "no clip has sound"):
+            rl.pieces(self.edit(("quiet", 0, 30, False, False)))
 
     def test_says_how_to_install(self):
         with mock.patch.dict("os.environ", {"ASR_PYTHON": str(self.tmp / "none")}), \

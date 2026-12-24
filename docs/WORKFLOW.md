@@ -128,13 +128,14 @@ python3 ../../tools/reel.py voices work/a.mov ingest/a.csv --say 10-14 --say 30-
 
 ```sh
 python3 ../../tools/reel.py render timeline.v01.json --check --pin
+python3 ../../tools/reel.py pieces timeline.v01.json        # 每一段單獨聽，找殘音；要先裝 --dialect
 python3 ../../tools/reel.py render timeline.v01.json --preview
 python3 ../../tools/reel.py sheet out/timeline.v01.preview.mp4 -o review/v01.jpg --every 1.5
 python3 ../../tools/reel.py relisten out/timeline.v01.preview.mp4
 ```
 
-- 每一段的第一個和最後一個音都要在。辨識的時間會差 0.2–0.3 秒：把那一段單獨切出來再辨識一次，字要一樣。
-- **每一刀都量**剪點前後各 0.1 秒的音量和音高：有沒有切到半個字，有沒有旁人的尾音。整支重新辨識一次過了，不代表接點乾淨。
+- 每一段的第一個和最後一個音都要在，也不能多。**`pieces` 把每一段都單獨聽一次，不是只挑可疑的**：兩個模型都多聽到、字幕沒有的字，是殘音或「哦」這類發語詞，移剪點或靜音那幾格；兩個都少聽到的，是切掉了。
+- **每一刀都量**剪點前後各 0.1 秒的音量和音高：有沒有切到半個字，有沒有旁人的尾音。整支重新辨識一次過了，不代表接點乾淨：整支聽時，模型會照前後文把半個字略過。
 - 一句話說完，留 0.2–0.4 秒就轉場。
 - 超過秒數上限時，先剪停頓和重複的話，再把講話加速（音高不變，1.25 倍以內），動畫和字卡維持原速。
 - 處理每一個 FAIL 和 WARN。`relisten` 標出的秒數，通常是剪掉半個字、字幕打錯或漏字幕。

@@ -1,4 +1,4 @@
-"""reel transcribe, voices, second-ear and relisten: turn speech into text, and tell voices apart, on this computer.
+"""reel transcribe, voices, second-ear, pieces and relisten: turn speech into text, and tell voices apart, on this computer.
 
 The recognizer lives in its own Python environment (tools/asr/setup.py installs it); this file only needs the standard
 library. The text it gives is a draft: names, numbers and words that sound alike must be read by someone who knows the
@@ -23,7 +23,7 @@ from pathlib import Path
 
 import reel
 import reel_checks as rc
-from reel import FF, ReelError
+from reel import FF, FPS, ReelError
 
 RATE = 16000
 STEP = RATE // 50  # 20 ms
@@ -262,6 +262,71 @@ def second_ear(path: Path, table: Path, below: float = 0.6) -> dict:
             differs.append({"in": g[0]["a"], "out": g[-1]["b"], "lines": odd, "second_ear": text})
     return {"captions": str(table), "check": differs, "warnings": [
         "neither model is proof: listen, or ask someone who speaks the dialect, before such a line is used or thrown away"]}
+
+
+def takes(edit) -> list[dict]:
+    """The stretches of sound a film is made of: clips that carry on where the last one stopped are one."""
+    out, last = [], None
+    for i in edit.items:
+        if not i["audio"]:
+            last = None
+            continue
+        end = i["last"] / FPS + i["audio"]["tail"] * i["speed"]
+        if last and i.get("joined"):
+            last["out"] = end
+            continue
+        last = {"id": i["id"], "src": i["src"]["name"], "path": i["src"]["path"],
+                "in": max(0.0, i["first"] / FPS - i["audio"]["lead"] * i["speed"]), "out": end, "at": i["start"] / FPS}
+        out.append(last)
+    return out
+
+
+def pieces(edit, table: Path | None = None) -> dict:
+    """Hear every stretch of speech of an edit alone, with both models.
+
+    Inside a whole film the recognizer follows the sentence and passes over half a word that was left at a cut. Alone, the
+    stretch begins and ends with exactly what a viewer hears. With captions, extra or missing words at either end are named.
+    """
+    import reel_timeline
+    found = [k for k in takes(edit) if k["out"] - k["in"] >= 0.1]
+    if not found:
+        raise ReelError(f"{edit.path}: no clip has sound")
+    for path in dict.fromkeys(k["path"] for k in found):
+        own = [k for k in found if k["path"] == path]
+        with sound_file(path) as raw:
+            end = raw.stat().st_size // 4
+            cut = [[round(k["in"] * RATE), min(end, round(k["out"] * RATE))] for k in own]
+            for model in ("sv", "dialect"):
+                for k, c in zip(own, ask({"op": "hear", "model": model, "audio": str(raw), "chunks": cut})["chunks"]):
+                    k[model] = c["text"].replace("<sil>", "")
+    lines = reel_timeline.read_captions(table) if table else []
+    for k in found:  # names of speakers and words in brackets are shown, not spoken
+        k["text"] = "".join(re.sub(r"（[^）]*）|^[^：]*：", "", c["text"]) for c in lines if c["src"] == k["src"]
+                            and min(c["out"], k["out"]) - max(c["in"], k["in"]) > (c["out"] - c["in"]) / 2)
+    simple = [plain(x) for x in ask({"op": "convert", "to": "t2s", "texts": [k[m] for k in found for m in ("sv", "dialect", "text")]})["texts"]]
+    out = []
+    for n, k in enumerate(found):
+        first, second, text = simple[3 * n:3 * n + 3]
+        r = {"id": k["id"], "at": round(k["at"], 2), "src": k["src"], "in": round(k["in"], 3), "out": round(k["out"], 3),
+             "heard": [k["sv"], k["dialect"]]}
+        if text:
+            ends = [edges(h, text) for h in (first, second)]
+            r |= {"text": k["text"], "check": [w for w in ends[0] if w in ends[1]]}
+        out.append(r)
+    return {"edit": str(edit.path), "pieces": out, "warnings": [
+        "read the first and the last word of every piece: one that both models hear and no subtitle shows is a leftover of the "
+        "cut or a filler; one that both miss is cut off. A single model alone also mishears"]}
+
+
+def edges(heard: str, text: str) -> list[str]:
+    """What is too much or missing at the two ends of a stretch of speech."""
+    same = [b for b in difflib.SequenceMatcher(None, heard, text, False).get_matching_blocks() if b.size]
+    if not same:
+        return ["other words"]
+    (a, b, _), (c, d, size) = same[0], same[-1]
+    left, right = (a, b), (len(heard) - c - size, len(text) - d - size)
+    return [f"{what} at the {where}" for where, (more, less) in (("beginning", left), ("end", right))
+            for what in ["extra sound"] * (more > less) + ["missing words"] * (less > more)]
 
 
 def relisten(path: Path, srt: Path | None) -> dict:

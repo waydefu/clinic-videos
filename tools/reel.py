@@ -7,6 +7,7 @@
   reel qc OUT.mp4                    check delivery spec, damage, sound, cuts, picture and subtitles
   reel render timeline.vNN.json -o OUT.mp4   make the film from an edit file and a brand file, then check it
   reel transcribe WORK.mov -o ingest/NAME    speech to a draft caption file (needs tools/asr/setup.py once)
+  reel pieces timeline.vNN.json      hear every stretch of speech of the edit alone, to find leftovers at the cuts
   reel relisten FILM.mp4             recognize the finished film again and compare it with its subtitles
   reel sheet FILM -o SHEET.jpg       one picture with a frame of the film every second
 
@@ -1101,6 +1102,9 @@ def main(argv: list[str] | None = None) -> int:
     o = sub.add_parser("second-ear", help="hear the captions again with a model that knows Taiwanese, and list what differs")
     o.add_argument("video", type=Path)
     o.add_argument("captions", type=Path)
+    i = sub.add_parser("pieces", help="hear every stretch of speech of an edit alone, with both models, to find leftovers at the cuts")
+    i.add_argument("edit", type=Path, help="timeline.vNN.json")
+    i.add_argument("--captions", type=Path, help='caption file of the footage (default: the "captions" of the edit)')
     a = sub.add_parser("relisten", help="recognize the finished film again and compare it with its subtitles")
     a.add_argument("video", type=Path)
     a.add_argument("--srt", type=Path, help="default: VIDEO.srt")
@@ -1126,7 +1130,7 @@ def main(argv: list[str] | None = None) -> int:
             r = render_and_check(args)
             print(json.dumps(r, ensure_ascii=False, indent=2, allow_nan=False)) if args.json else print_report(r)
             return 0 if r["ok"] else 1
-        elif args.cmd in ("transcribe", "voices", "second-ear", "relisten"):
+        elif args.cmd in ("transcribe", "voices", "second-ear", "pieces", "relisten"):
             sys.modules.setdefault("reel", sys.modules[__name__])
             import reel_listen
             if args.cmd == "transcribe":
@@ -1136,6 +1140,10 @@ def main(argv: list[str] | None = None) -> int:
                                             args.write)
             elif args.cmd == "second-ear":
                 result = reel_listen.second_ear(args.video, args.captions)
+            elif args.cmd == "pieces":
+                import reel_timeline
+                edit = reel_timeline.Timeline(args.edit)
+                result = reel_listen.pieces(edit, args.captions or edit.captions_file)
             else:
                 result = reel_listen.relisten(args.video, sidecar(args.srt, args.video.with_suffix(".srt")))
         elif args.cmd == "sheet":

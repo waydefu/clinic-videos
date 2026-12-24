@@ -223,6 +223,7 @@ class Timeline:
         self.stickers = self._overlays(d.get("overlays", []))
         self.shown: list[dict] = []  # text that is part of the footage: checked, never drawn
         self.heard: list[tuple[int, int, str]] | None = None  # what is said, and when; None: nobody told us
+        self.captions_file: Path | None = None
         self.cues = self._captions(d.get("captions"))
         self.music, self.sfx = self._audio(d.get("audio", {}))
 
@@ -502,7 +503,7 @@ class Timeline:
             return []
         if d.get("mode") not in ("generate", "burned_in_source") or not d.get("file"):
             raise fail("captions", '"mode" must be none, burned_in_source, or generate with "file" (a caption CSV)')
-        path = self.dir / d["file"]
+        path = self.captions_file = self.dir / d["file"]
         out, self.heard, spoken = [], [], read_captions(path)
         for c in spoken:
             if c["src"] not in self.sources:

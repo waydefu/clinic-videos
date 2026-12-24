@@ -17,6 +17,7 @@
 | --- | --- |
 | `study 影片 -o 資料夾` | 量剪接點、最久沒變化的一段、聲音底噪，排出每 0.5 秒一格的總覽圖。用法見 [STUDY](STUDY.md) |
 | `voices` | 用聲紋判斷每句是誰說的，找出標錯人的句子 |
+| `pieces timeline.vNN.json` | 把剪輯清單裡每一段有聲音的地方單獨聽一次（兩個模型都聽），找剪點留下的半個字、多出來的「哦」和切掉的字。有字幕表就自動比對頭尾，沒有就列出來讓人對（只有環境音的段落，其中一個模型常會寫「嗯」，另一個是空的，不算）。要先跑 `python3 tools/asr/setup.py --dialect`，一支片約 1–2 分鐘 |
 | `second-ear` | 用聽得懂台語的模型再聽一次，列出兩邊不同的句子（先跑 `python3 tools/asr/setup.py --dialect`） |
 
 `render --check` 的 `reading_time` 會列出停留太短、來不及讀的字，寫出還差幾秒；門檻見 [TIMELINE](TIMELINE.md)。`cut_points` 會指出切在字中間、旁邊又更安靜的接點，並給建議秒數。
