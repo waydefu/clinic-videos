@@ -21,6 +21,13 @@ def scene(t, f):
     return fx.put(c, fx.rounded(200, 100, 20, "#FFFFFF"), 100 + 10 * f, 500)
 
 
+def blink(t, f):
+    """A text of three frames that falls between two looks, and one that stays."""
+    import fxkit as fx
+    fx.SHOWN.update({"blink"} if 21 <= f < 24 else {"stays"} if f >= 33 else ())
+    return fx.flat("#204060")
+
+
 class Setup(unittest.TestCase):
     def test_unknown_words_are_refused_before_anything_is_installed(self):
         p = subprocess.run([sys.executable, str(FX / "setup.py"), "--phtos"], capture_output=True, text=True)
@@ -38,6 +45,20 @@ class Kit(unittest.TestCase):
         img[80:120, 80:120] = 1
         known[80:120, 80:120] = 0
         self.assertLess(abs(fx.fill(img, known) - .5).max(), .02)
+
+    @unittest.skipUnless(importlib.util.find_spec("onnxruntime"), "needs onnxruntime")
+    def test_frames_of_two_looks_do_not_land_in_one_folder(self):
+        import prepare
+        with tempfile.TemporaryDirectory() as d:
+            src, out, lut = Path(d, "a.mov"), Path(d, "out"), Path(d, "x.cube")
+            src.write_bytes(b"footage")
+            lut.write_text("one")
+            out.mkdir()
+            prepare.same_look(src, out, lut)
+            prepare.same_look(src, out, lut)  # more ranges of the same footage
+            lut.write_text("two")
+            with self.assertRaisesRegex(SystemExit, "new folder"):
+                prepare.same_look(src, out, lut)
 
     def test_a_layer_lands_where_the_camera_says(self):
         import fxkit as fx
@@ -63,11 +84,24 @@ class Kit(unittest.TestCase):
             self.assertAlmostEqual(40 / 30, info["video"]["duration"], places=2)
             before = out.read_bytes()
             self.assertEqual(1, fx.redo(out, [(.9, 1.0)]))
-            self.assertEqual(["000000.mp4"], sorted(p.name for p in (Path(tmp) / "film.parts").iterdir()))
+            self.assertEqual(["000000.json", "000000.mp4"], sorted(p.name for p in (Path(tmp) / "film.parts").iterdir()))
             fx.render(scene, 0, 40, out, jobs=2)
             self.assertEqual(before, out.read_bytes())
             fx.written(scene, 40, Path(tmp) / "shown.json", jobs=2)
             self.assertEqual([{"text": "hello", "start": .667, "end": 1.333}], json.loads((Path(tmp) / "shown.json").read_text()))
+
+    def test_a_text_of_a_few_frames_is_found_without_drawing_again(self):
+        import fxkit as fx
+        want = [{"text": "blink", "start": .7, "end": .8}, {"text": "stays", "start": 1.1, "end": 1.333}]
+        with tempfile.TemporaryDirectory() as tmp:
+            film, told = Path(tmp) / "film.mov", Path(tmp) / "shown.json"
+            fx.render(blink, 0, 40, film, jobs=2)
+            self.assertEqual(want, fx.written(None, 40, told, film=film))
+            fx.redo(film, [(1.0, 1.1)])
+            fx.render(blink, 0, 40, film, jobs=2)
+            self.assertEqual(want, fx.written(None, 40, told, film=film))
+            with self.assertRaisesRegex(ValueError, "40 frames"):
+                fx.written(None, 50, told, film=film)
 
 
 if __name__ == "__main__":

@@ -6,8 +6,11 @@
 
 Writes OUT_DIR/NNNNNN.jpg and a_NNNNNN.png. Frame n shows second n / 30 of the footage.
 Frames that are there already are kept, so more ranges can be added later. HLG phone footage gets a natural Rec.709 look.
+OUT_DIR/look.json says which footage and which look the frames have: other footage or another look needs its own folder.
 """
 import argparse
+import hashlib
+import json
 import os
 import subprocess
 import sys
@@ -54,6 +57,19 @@ def natural_lut(out: Path, mix: float = .65, gamma: float = 1.08, sat: float = 1
     y = (x * [.2126, .7152, .0722]).sum(1, keepdims=True)
     x = np.clip(y + (x - y) * sat, 0, 1)
     out.write_text(f"LUT_3D_SIZE {n}\n" + "".join("%.5f %.5f %.5f\n" % tuple(v) for v in x))
+
+
+def same_look(src: Path, out: Path, lut: Path | None) -> None:
+    """Frames added later must match the ones that are there: a film that mixes two looks jumps in colour."""
+    note = out / "look.json"
+    now = {"footage": src.name, "bytes": src.stat().st_size, "look": hashlib.sha256(lut.read_bytes()).hexdigest() if lut else "none"}
+    if note.is_file():
+        if (old := json.loads(note.read_text(encoding="utf-8"))) != now:
+            raise SystemExit(f"{out} holds frames of {old}, but this is {now}: use a new folder and prepare all ranges again")
+    elif any(out.glob("[0-9]*.jpg")):
+        print(f"{note} is missing (frames of an older version): compare the colours of old and new frames", file=sys.stderr)
+    else:
+        note.write_text(json.dumps(now), encoding="utf-8")
 
 
 def frames(src: Path, out: Path, a: float, b: float, lut: str) -> None:
@@ -128,6 +144,7 @@ def main() -> int:
         if transfer(a.src) == "arib-std-b67":
             natural_lut(Path(tmp) / "hlg.cube")
             lut = str(Path(tmp) / "hlg.cube").replace("\\", "/").replace(":", "\\:")
+        same_look(a.src, a.out, Path(tmp) / "hlg.cube" if lut else None)
         for r in a.ranges:
             frames(a.src, a.out, *r, lut)
     print(f"{len(list(a.out.glob('[0-9]*.jpg')))} frames, {0 if a.no_person else people(a.out, a.threads)} new mattes in {a.out}")

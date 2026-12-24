@@ -315,11 +315,11 @@ class Text:
 
     def draw(self, canvas: np.ndarray, x: float, y: float, how=None, scale: float = 1, rot: float = 0, alpha: float = 1) -> np.ndarray:
         """Centred on x, y. how(i, n) -> dict(dx, dy, scale, alpha, rot) for one character."""
-        if alpha > .5 and scale > .5:
-            SHOWN.add(self.text)
         ca, sa = math.cos(math.radians(rot)), math.sin(math.radians(rot))
         for s, at, i in self.chars:
             h = how(i, self.n) if how else {}
+            if alpha * h.get("alpha", 1) > .5 and scale > .5:
+                SHOWN.add(self.text)
             along = (at - self.length / 2) * scale
             px, py = (0, along) if self.vertical else (along, 0)
             px, py = px + h.get("dx", 0), py + h.get("dy", 0)
@@ -445,15 +445,18 @@ def _part(job: tuple) -> str:
     if Path(path).is_file():
         return path  # drawn before a break
     half = Path(path).with_suffix(".half.mp4")
-    enc = _encoder(half, size)
+    enc, texts = _encoder(half, size), []
     for f in range(a, b):
+        SHOWN.clear()
         p = np.clip(scene(f / FPS, f), 0, 1)
         if size != (W, H):
             p = cv2.resize(p, size, interpolation=cv2.INTER_AREA)
+        texts.append(sorted(SHOWN))
         enc.stdin.write((p * 255 + .5).astype(np.uint8).tobytes())
     enc.stdin.close()
     if enc.wait():
         raise RuntimeError(f"encoder failed for {path}")
+    Path(path).with_suffix(".json").write_text(json.dumps(texts), encoding="utf-8")
     half.rename(path)
     return path
 
@@ -477,9 +480,12 @@ def render(scene, a: int, b: int, path: str | Path, size: tuple[int, int] = (W, 
                     "-f", "lavfi", "-t", f"{(b - a) / FPS:.6f}", "-i", "anullsrc=r=48000:cl=stereo", "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "pcm_s16le",
                     "-bsf:v", f"setts=ts=N*{90000 // FPS}:duration={90000 // FPS}:time_base=1/90000", "-video_track_timescale", "90000",
                     "-metadata", "comment=reel working file 2", str(path)], check=True)
-    for w in work:
-        os.unlink(w[3])
-    (tmp / "list.txt").unlink()
+    told = [Path(w[3]).with_suffix(".json") for w in work]
+    path.with_suffix(".texts.json").unlink(missing_ok=True)
+    if all(p.is_file() for p in told):  # pieces of an older version have none
+        path.with_suffix(".texts.json").write_text(json.dumps([x for p in told for x in json.loads(p.read_text())]), encoding="utf-8")
+    for p in [*(Path(w[3]) for w in work), *told, tmp / "list.txt"]:
+        p.unlink(missing_ok=True)
     tmp.rmdir()
     print(file=sys.stderr)
 
@@ -495,7 +501,8 @@ def redo(path: str | Path, seconds: list[tuple[float, float]], piece: int = 20) 
     cuts = ",".join(str(i) for i in range(piece, n, piece))
     subprocess.run(["ffmpeg", "-v", "error", "-nostdin", "-i", str(path), "-map", "0:v", "-c", "copy", "-f", "segment",
                     *(["-segment_frames", cuts] if cuts else []), "-reset_timestamps", "1", str(tmp / "s%05d.mp4")], check=True)
-    away = 0
+    told = path.with_suffix(".texts.json")
+    texts, away = json.loads(told.read_text()) if told.is_file() else [], 0
     for k, f in enumerate(sorted(tmp.glob("s*.mp4"))):
         i = k * piece
         if any(i / FPS < b and a < (i + piece) / FPS for a, b in seconds):
@@ -503,6 +510,8 @@ def redo(path: str | Path, seconds: list[tuple[float, float]], piece: int = 20) 
             away += 1
         else:
             f.rename(tmp / f"{i:06d}.mp4")
+            if texts:
+                (tmp / f"{i:06d}.json").write_text(json.dumps(texts[i:i + piece]), encoding="utf-8")
     return away
 
 
@@ -513,10 +522,20 @@ def _wrote(job: tuple) -> tuple[int, list[str]]:
     return f, sorted(SHOWN)
 
 
-def written(scene, n: int, path: str | Path, step: int = 10, jobs: int = 4, skip: tuple[str, ...] = ()) -> list[dict]:
-    """Which text is on screen when, looked up every `step` frames: the checks of `reel render` cannot read pictures."""
-    with ProcessPoolExecutor(jobs) as pool:
-        looks = list(pool.map(_wrote, [(scene, f) for f in range(0, n, step)], chunksize=4))
+def written(scene, n: int, path: str | Path, step: int = 5, jobs: int = 4, skip: tuple[str, ...] = (),
+            film: str | Path | None = None) -> list[dict]:
+    """Which text is on screen when: the checks of `reel render` cannot read pictures. With `film`, a file of render(), every
+    frame is known already; otherwise every `step`-th frame is drawn, and a shorter text can be missed."""
+    told = Path(film).with_suffix(".texts.json") if film else None
+    if told and told.is_file():
+        looks = list(enumerate(json.loads(told.read_text())))
+        if len(looks) != n:
+            raise ValueError(f"{film} has {len(looks)} frames, not {n}")
+    else:
+        if film:
+            print(f"{told} is missing (drawn by an older version): looking at every {step}th frame instead", file=sys.stderr)
+        with ProcessPoolExecutor(jobs) as pool:
+            looks = list(pool.map(_wrote, [(scene, f) for f in range(0, n, step)], chunksize=4))
     open_, rows = {}, []
     for f, texts in [*looks, (n, [])]:
         for t in [t for t in open_ if t not in texts]:

@@ -1,6 +1,8 @@
 """The parts of `reel transcribe` and `reel relisten` that do not need the recognizer itself."""
 import contextlib
 import csv
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -48,6 +50,15 @@ class Listen(unittest.TestCase):
         self.assertEqual({r["src"] for r in reel_timeline.read_captions(self.tmp / "talk.csv")}, {"talk"})
         with (self.tmp / "talk.csv").open(encoding="utf-8") as f:
             self.assertEqual(csv.DictReader(f).fieldnames, ["src", "in", "out", "text", "style"])
+
+    def test_the_command_stops_when_the_name_is_taken(self):
+        old = self.tmp / "taken.csv"
+        old.write_text("corrected", encoding="utf-8")
+        p = subprocess.run([sys.executable, reel.__file__, "transcribe", "talk.mov", "-o", str(self.tmp / "taken")],
+                           capture_output=True, text=True)
+        self.assertEqual((2, ""), (p.returncode, p.stdout))
+        self.assertIn("nothing was transcribed", p.stderr)
+        self.assertEqual("corrected", old.read_text(encoding="utf-8"))
 
     def test_relisten_finds_wrong_and_missing_subtitles(self):
         srt = self.tmp / "a.srt"

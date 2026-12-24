@@ -17,6 +17,6 @@
 | 怎麼學一支參考片 | [STUDY](STUDY.md) |
 | 訪談短影音怎麼剪、對話截圖怎麼去識別化 | [INTERVIEW-REELS](INTERVIEW-REELS.md) |
 | 秒數、字數、顏色的研究依據 | [EVIDENCE](EVIDENCE.md) |
-| 踩過的坑與經驗 | [PITFALLS](PITFALLS.md) |
+| 踩過的坑與經驗（照什麼時候會用到排；開工前先看前十二條） | [PITFALLS](PITFALLS.md) |
 | 醫療廣告能放什麼、不能放什麼 | [MEDICAL-ADS-TW](MEDICAL-ADS-TW.md) |
 | 怎麼參與 | [CONTRIBUTING](../CONTRIBUTING.md) |

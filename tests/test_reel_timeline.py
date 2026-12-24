@@ -229,7 +229,7 @@ class Checks(RenderCase):
                                  {"type": "text", "text": "above it", "style": "say", "at": 2, "sec": 2, "why": "t"}]
         found = self.advice()
         self.assertEqual({k for k, (ok, _) in found.items() if ok is False},
-                         {"text_overlap", "brand_avoid", "required_text", "licences"})
+                         {"text_overlap", "brand_avoid", "required_text", "licences", "reading_time"})
         self.assertEqual({k for k, (ok, _) in found.items() if ok is None},
                          {"same_picture", "early_text", "title_time", "medical_words", "pinned_files"})
         self.assertIsNone(self.advice(final=False)["licences"][0])
@@ -251,6 +251,68 @@ class Checks(RenderCase):
         self.refused("after the film")
         self.edit["captions"]["mode"] = "none"
         self.refused("goes with mode burned_in_source")
+
+    def shown(self, *rows):
+        self.edit["captions"] = {"mode": "burned_in_source", "shown": "shown.json"}
+        (self.dir / "shown.json").write_text(json.dumps([{"text": t, "start": a, "end": b} for t, a, b in rows]), encoding="utf-8")
+
+    def test_a_card_that_is_gone_too_soon_is_named(self):
+        self.edit["sequence"] = [self.clip("a", 0, 7)]
+        card = {"type": "text", "style": "say", "at": 1, "why": "t"}
+        for text, sec, ok, words in (("NOTE", 2, True, "long enough"), ("NOTE", 1.5, None, r'"NOTE" 1\.0s: .*1\.50s.*0\.50s missing'),
+                                     ("NOTE", 0.3, False, r"1\.70s missing"), ("AB" * 9, 2, True, "long enough"), ("AB" * 10, 2, None, r"5\.0 char.*0\.22s missing"),
+                                     ("AB" * 10, 1, False, r"10\.0 char.*1\.22s missing"), ("?!", 0.3, True, "long enough")):
+            self.edit["overlays"] = [card | {"text": text, "sec": sec, "y": 900}]
+            self.brand["text"]["say"]["size"] = 60
+            with self.subTest(text=text, sec=sec):
+                found = self.advice()["reading_time"]
+                self.assertEqual(ok, found[0])
+                self.assertRegex(found[1], words)
+        self.edit["overlays"] = [card | {"text": "NOTE", "sec": 1}, card | {"text": "NOTE", "at": 2, "sec": 1}]
+        self.assertTrue(self.advice()["reading_time"][0])  # no gap: one stay
+        self.edit["overlays"][1]["at"] = 3
+        self.assertIsNone(self.advice()["reading_time"][0])
+
+    def test_a_short_text_can_be_let_through_with_a_reason(self):
+        self.edit["overlays"] = [{"type": "text", "text": "NOTE", "style": "say", "at": 0, "sec": 0.5, "why": "t"}]
+        for allow, code in (([], 1), ([{"check": "reading_time", "why": "a flash on purpose"}], 0)):
+            self.edit["qc_allow"] = allow
+            p = subprocess.run([sys.executable, reel.__file__, "render", str(self.write()), "--check"], capture_output=True, text=True)
+            self.assertEqual(code, p.returncode, p.stdout + p.stderr)
+            self.assertRegex(p.stdout, r"(FAIL|WARN) +reading_time .*1\.50s missing")
+
+    def test_spoken_text_may_change_faster_than_a_card(self):
+        self.edit["sequence"] = [self.clip("a", 0, 4), self.clip("b", 4, 6, audio={"mode": "mute"})]
+        self.shown(("we walk home", 0, 1.3), ("a side note", 2, 3.3), ("on a silent card", 4, 5.3))
+        ok, text = self.advice()["reading_time"]
+        self.assertIsNone(ok)
+        self.assertNotIn('"we walk home"', text)
+        self.assertNotIn('"a side note"', text)  # nobody knows whether it is spoken
+        self.assertRegex(text, r'"on a silent card".*"file"')
+        (self.dir / "c.csv").write_text("src,in,out,text\nnum,0,2,then we *walk* home\nnum,2,4,something else\n", encoding="utf-8")
+        self.edit["captions"]["file"] = "c.csv"
+        ok, text = self.advice()["reading_time"]
+        self.assertIsNone(ok)
+        self.assertNotIn('"we walk home"', text)
+        self.assertRegex(text, '"a side note"')
+        self.assertNotIn('"file"', text)
+        self.shown(("we walk home", 0, 1.1))
+        self.edit["captions"]["file"] = "c.csv"
+        self.assertRegex(self.advice()["reading_time"][1], r"0\.10s missing")
+        self.shown(("we walk home", 0, .4))
+        self.edit["captions"]["file"] = "c.csv"
+        self.assertIs(False, self.advice()["reading_time"][0])
+
+    def test_drawn_captions_and_texts_of_the_frame(self):
+        self.edit["sequence"] = [self.clip("a", 0, .5), self.clip("b", 1, 3, full=True), self.clip("c", 4, 5.5)]
+        self.edit["frame"] = {"texts": [{"text": "SLOGAN", "style": "say", "y": 700}]}
+        self.edit["captions"] = {"mode": "generate", "file": "c.csv"}
+        (self.dir / "c.csv").write_text("src,in,out,text\nnum,1,2.3,HELLO\nnum,4,4.9,SHORT\n", encoding="utf-8")
+        ok, text = self.advice()["reading_time"]
+        self.assertIsNone(ok)
+        self.assertIn('"SHORT"', text)
+        self.assertNotIn("HELLO", text)
+        self.assertNotIn("SLOGAN", text)  # it comes back: all its pieces together are long enough
 
     def test_a_cut_in_the_middle_of_a_sound_gets_a_better_second(self):
         self.edit["sources"] = {"beep": {"path": "../beep.mov"}}  # a beep lasts from 1.50 to 1.55

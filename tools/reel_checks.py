@@ -257,6 +257,10 @@ MIN_CUE, MAX_CUE = 0.8, 7.0  # seconds on screen
 SPEED_WARN, SPEED_FAIL = 9.0, 11.0  # characters per second
 
 
+# (seconds, characters per second) a text needs: a doubt below the first pair, a problem below the second
+READING = {"spoken": ((1.2, SPEED_WARN), (0.0, SPEED_FAIL)), "silent": ((2.0, 4.5), (1.0, 9.0))}
+
+
 def text_width(s: str) -> float:
     """Width in full-width characters, as a Chinese font draws it."""
     total, joined = 0.0, False
@@ -304,6 +308,19 @@ _STYLE = [
 
 def cue_style(cue: dict) -> list[str]:
     return [msg for pattern, msg in _STYLE if any(re.search(pattern, ln) for ln in cue["lines"])]
+
+
+def reading_time(stays: list[tuple[str, float, float, bool]]) -> tuple[list[str], list[str]]:
+    """(problems, doubts) for texts given as (text, second it comes, seconds on screen, is it spoken too)."""
+    bad, doubt = [], []
+    for text, at, sec, spoken in stays:
+        if not (n := reading_length([text])):
+            continue  # a lone question mark is not read
+        want, least = (max(low, n / speed) - sec for low, speed in READING["spoken" if spoken else "silent"])
+        if want > 0.02:  # less than a frame
+            (bad if least > 0.02 else doubt).append(f'"{text}" {at:.1f}s: on screen for {sec:.2f}s, {n / sec:.1f} characters per second, '
+                                                    f"{want:.2f}s missing")
+    return bad, doubt
 
 
 def cue_timing(cues: list[dict], cuts: list[float]) -> tuple[list[str], list[str]]:

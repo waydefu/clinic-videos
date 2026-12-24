@@ -38,7 +38,7 @@ python3 ../../tools/reel.py render timeline.v01.json                 # 1080×192
 | `overlays` | 否 | 疊上去的字和圖 |
 | `frame` | 否 | 這支片自己的版型：`image` 換掉品牌的版型圖；`texts` 是版型上的字（標語、療程名稱），`full` 的段落不出現 |
 | `audio` | 否 | `music`、`sfx` |
-| `captions` | 是 | `mode`：`none`、`burned_in_source`（素材本來就有字；可以加 `shown`：畫面上有哪些字的 JSON，`[{"text", "start", "end"}]`，秒數以成片計，只給檢查用）、`generate`（加 `file`：字幕表） |
+| `captions` | 是 | `mode`：`none`、`burned_in_source`（素材本來就有字；可以加 `shown`：畫面上有哪些字的 JSON，`[{"text", "start", "end"}]`，秒數以成片計，只給檢查用；再加 `file`：口白的字幕表，只用來分辨哪些字有人唸，不會畫出來）、`generate`（加 `file`：字幕表） |
 | `qc_allow` | 否 | 刻意的設計：`[{"check": "repeated_shots", "why": "片頭預告"}]`，把那項品管降成提醒 |
 
 ### `sequence`：段落
@@ -103,11 +103,25 @@ talk,16.20,17.00,那後來怎麼會來？,ask
 | 名稱 | 看什麼 | 結果 |
 | --- | --- | --- |
 | `length`、`text_overlap`、`required_text`、`brand_avoid` | 長度、字疊字、必要文字、業主不要的字 | 不合格 |
+| `reading_time` | 每段字停留幾秒、每秒幾個字；報告寫出是哪段字、第幾秒、還差幾秒 | 太短提醒，短很多不合格（門檻見下） |
 | `licences` | 字型和音樂沒寫授權 | 定稿不合格，預覽提醒 |
 | `same_picture`、`early_text`、`title_time`、`contrast` | 畫面太久沒變、第一秒沒有字、標題太短、字看不清楚 | 提醒 |
 | `medical_words` | 醫療廣告常出問題的字。**沒抓到不代表合法**，它看不到畫面和說話內容 | 提醒 |
 | `voice_level` | 某一段說話比其他段大聲或小聲 4 dB 以上 | 提醒 |
 | `soft_sentences` | 某一句比其他句小聲 7 dB 以上（同一段裡兩個人說話常見）：在那裡把片段切成兩段，各給一個 `gain_db` | 提醒 |
+
+### `reading_time`：字停留得夠不夠久
+
+| 哪一種字 | 提醒 | 不合格 |
+| --- | --- | --- |
+| 沒有人唸的（字卡、標題、標籤、註記） | 短於 2.0 秒，或每秒超過 4.5 個字 | 短於 1.0 秒，或每秒超過 9 個字 |
+| 同時有人唸的（字幕） | 短於 1.2 秒，或每秒超過 9 個字 | 每秒超過 11 個字 |
+
+- **怎麼分辨**：前後半秒內的字幕表裡，有這段字的六成以上（自訂），就算有人唸。沒有字幕表時，`texts`、`overlays` 的字，以及沒有聲音的段落裡的字，算沒人唸；`shown` 裡其他的字用字幕的門檻，報告會註明有幾段。所以特效片請在 `captions` 加上 `file`。
+- 字數的算法和 `subtitle_timing` 相同。同一段字前後相接、中間一格都沒斷，算同一次停留；版型上的字（`frame`）把各段加起來算。
+- 只有標點的字不算。逐字出現的字，從第一個字出現算起。
+- 刻意的設計寫進 `qc_allow`，不合格會降成提醒。
+- 門檻的出處見 [QUALITY](QUALITY.md)。
 
 之後接著跑 `reel qc` 的所有項目（[reel](reel.md)）。
 

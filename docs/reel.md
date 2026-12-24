@@ -9,7 +9,7 @@
 
 特效片（去背、淺景深、3D 示意）的畫面另外畫，再交給 `render`，見 [FX](FX.md)。
 
-兩種都先做第 1、2 步。另外三個指令：`transcribe`（本機語音辨識，產生字幕表草稿）、`relisten`（把成片再辨識一次，和字幕比對）、`sheet`（把影片排成一張總覽圖）。前兩個要先執行一次 `python3 tools/asr/setup.py`；聲音不會離開這台電腦。
+兩種都先做第 1、2 步。另外三個指令：`transcribe`（本機語音辨識，產生字幕表草稿）、`relisten`（把成片再辨識一次，和字幕比對）、`sheet`（把影片排成一張總覽圖）。前兩個要先執行一次 `python3 tools/asr/setup.py`；聲音不會離開這台電腦。`transcribe` 的輸出檔名已經有同名的 `.csv` 時，會停下來報錯（結束碼 2）、什麼都不辨識，舊檔原封不動；要重做就換一個名字，或加 `--force` 蓋掉。
 
 學參考片和找接點用的：
 
@@ -19,7 +19,7 @@
 | `voices` | 用聲紋判斷每句是誰說的，找出標錯人的句子 |
 | `second-ear` | 用聽得懂台語的模型再聽一次，列出兩邊不同的句子（先跑 `python3 tools/asr/setup.py --dialect`） |
 
-`render --check` 的 `cut_points` 會指出切在字中間、旁邊又更安靜的接點，並給建議秒數。
+`render --check` 的 `reading_time` 會列出停留太短、來不及讀的字，寫出還差幾秒；門檻見 [TIMELINE](TIMELINE.md)。`cut_points` 會指出切在字中間、旁邊又更安靜的接點，並給建議秒數。
 
 ## 需要什麼
 
@@ -114,7 +114,7 @@ python3 tools/reel.py qc cases/案名/out/粗剪_v01.mp4
 | `subtitle_timing` | 每秒超過 11 個字 | 每秒超過 9 個字；短於 0.8 秒或長於 7 秒；兩句間隔不到 15 格、又不是剛好 2 格；離剪點差幾格沒對齊 |
 | `subtitle_style` | 句號、行尾的逗號、中文旁邊的半形標點和括號、`...`、全形數字、`！？` 連用。半形引號不檢查 | |
 
-- 刻意的設計：`--allow repeated_shots` 這類寫法把那一項降成提醒，可以重複寫。能這樣放行的有 `channels`、`flashing`、`repeated_shots`、`short_shots`、`silence_at_cuts`、`subtitle_style`、`subtitle_timing`。
+- 刻意的設計：`--allow repeated_shots` 這類寫法把那一項降成提醒，可以重複寫。能這樣放行的有 `channels`、`flashing`、`repeated_shots`、`short_shots`、`silence_at_cuts`、`subtitle_style`、`subtitle_timing`；`reading_time` 只有 `render` 會檢查，寫在清單檔的 `qc_allow`。
 - `--min-silence`、`--silence-drop`：調整靜音要多長、要比說話聲小多少才算。
 - `--json`：輸出 JSON，給程式讀。
 

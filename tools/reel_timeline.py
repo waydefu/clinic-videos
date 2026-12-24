@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import array
 import csv
+import difflib
 import hashlib
 import json
 import math
@@ -22,6 +23,7 @@ import reel
 import reel_checks as rc
 from reel import FF, FPS, TAG709, ReelError
 from reel_fonts import Font, FontError
+from reel_listen import plain
 
 VERSION = 1  # part of the name of every kept piece: raise it when the same input would give another picture
 W, H = reel.W, reel.H  # brand.json and the edit file count in 1080x1920 pixels, whatever size comes out
@@ -220,6 +222,7 @@ class Timeline:
         self._frame(only(d.get("frame", {}), "image texts", "frame"))
         self.stickers = self._overlays(d.get("overlays", []))
         self.shown: list[dict] = []  # text that is part of the footage: checked, never drawn
+        self.heard: list[tuple[int, int, str]] | None = None  # what is said, and when; None: nobody told us
         self.cues = self._captions(d.get("captions"))
         self.music, self.sfx = self._audio(d.get("audio", {}))
 
@@ -494,16 +497,17 @@ class Timeline:
             if d.get("mode") != "burned_in_source":
                 raise fail("captions", '"shown" (what is written inside the footage) goes with mode burned_in_source')
             self.shown = read_shown(self.dir / d["shown"], self.frames)
-        if d.get("mode") in ("none", "burned_in_source"):
+        drawn = d.get("mode") == "generate"
+        if d.get("mode") == "none" or d.get("mode") == "burned_in_source" and not d.get("file"):
             return []
-        if d.get("mode") != "generate" or not d.get("file"):
+        if d.get("mode") not in ("generate", "burned_in_source") or not d.get("file"):
             raise fail("captions", '"mode" must be none, burned_in_source, or generate with "file" (a caption CSV)')
         path = self.dir / d["file"]
-        out, spoken = [], read_captions(path)
+        out, self.heard, spoken = [], [], read_captions(path)
         for c in spoken:
             if c["src"] not in self.sources:
                 raise fail(c["where"], f'source {c["src"]!r} is not in "sources"')
-            if c["style"] not in self.brand.styles:
+            if drawn and c["style"] not in self.brand.styles:
                 raise fail(c["where"], f'style {c["style"]!r} is not in the brand; known: {", ".join(self.brand.styles)}')
         for i in self.items:
             if not i["audio"]:
@@ -520,6 +524,9 @@ class Timeline:
                     continue
                 first, last = (i["start"] + reel.to_frame((t - i["first"] / FPS) / i["speed"]) for t in (a, b))
                 first, last = max(0, first), min(self.frames, last)
+                self.heard.append((first, last, c["text"]))
+                if not drawn:
+                    continue
                 before = out[-1] if out else None
                 if before and before["row"] is c and before["end"] == first:  # one line across two joined items
                     before["end"], before["kept"] = last, before["kept"] + kept
@@ -640,6 +647,39 @@ def contrast(a: str, b: str) -> float:
     return (one + 0.05) / (two + 0.05)
 
 
+def silent(t: Timeline, e: dict) -> bool:
+    """Is the text on screen while the sequence has no sound of its own?"""
+    middle = (e["start"] + e["end"]) / 2
+    return any(not i["audio"] and i["start"] <= middle < i["start"] + i["frames"] for i in t.items)
+
+
+def said(t: Timeline, e: dict) -> bool:
+    """Is most of this text heard while it stands there, give or take half a second? Words may differ: people do not
+    speak the way captions are written."""
+    text = plain("".join(e["plain"]))
+    near = plain("".join(x for a, b, x in t.heard or [] if a < e["end"] + FPS // 2 and e["start"] - FPS // 2 < b))
+    same = difflib.SequenceMatcher(None, text, near, False).get_matching_blocks()
+    return sum(m.size for m in same if m.size > 1 or len(text) == 1) >= 0.6 * max(1, len(text))
+
+
+def reading_time(t: Timeline) -> tuple[bool | None, str]:
+    """Does every text stay long enough? The same text without a gap is one stay, and so are all pieces of a frame text."""
+    stays: dict[str, list[dict]] = {}
+    for e in sorted([*t.texts, *t.cues, *t.shown], key=lambda e: e["start"]):
+        before = stays.setdefault("".join(e["plain"]), [])
+        if before and (e["start"] <= before[-1]["end"] or e.get("fixed")):
+            s = before[-1]
+            s["stay"] += max(0, e["end"] - max(s["end"], e["start"]))
+            s["end"] = max(s["end"], e["end"])
+        else:
+            before.append({**e, "stay": e["end"] - e["start"], "unknown": t.heard is None and e in t.shown and not silent(t, e)})
+    each = sorted((s for some in stays.values() for s in some), key=lambda s: s["start"])
+    bad, doubt = rc.reading_time([("".join(s["plain"]), s["start"] / FPS, s["stay"] / FPS, s["unknown"] or said(t, s)) for s in each])
+    unknown = sum(s["unknown"] for s in each)
+    note = [f'{unknown} texts got the limits of captions because nobody said what is spoken: name the caption file in "file"'] if unknown else []
+    return False if bad else None if doubt else True, "; ".join([*(bad + doubt or ["every text stays long enough"]), *note])
+
+
 def advise(t: Timeline, final: bool) -> list[tuple[str, bool | None, str]]:
     """Checks of the edit itself, in the form `reel qc` reports: (name, True/False/None, detail)."""
     out: list[tuple[str, bool | None, str]] = []
@@ -666,6 +706,7 @@ def advise(t: Timeline, final: bool) -> list[tuple[str, bool | None, str]]:
              if (e["end"] - e["start"]) / FPS - e["reveal"] * (len("".join(e["plain"])) - 1) / 2 < 0.4 + rc.reading_length(e["plain"]) / rc.SPEED_WARN - 0.01]
     out.append(("title_time", None if quick else True, f"too short to read: {'; '.join(quick)}" if quick else
                 "titles stay long enough to read"))
+    out.append(("reading_time", *reading_time(t)))
     clash = [f'"{"".join(a["plain"])}" and "{"".join(b["plain"])}" at {max(a["start"], b["start"]) / FPS:.1f}s'
              for n, a in enumerate(words) for b in words[n + 1:] if a["start"] < b["end"] and b["start"] < a["end"]
              and a["box"][0] < b["box"][2] and b["box"][0] < a["box"][2]
@@ -993,10 +1034,9 @@ def soft_sentences(t: Timeline, bus: array.array) -> list[str]:
     """Sentences much softer than the others, inside a clip too: two people in one take are rarely equally loud.
     Text on screen while nobody speaks is left out."""
     levels, said = frame_levels(bus), []
-    mute = [(i["start"], i["start"] + i["frames"]) for i in t.items if not i["audio"]]
     labels = [e for e in t.shown if sum(x.isalpha() for x in "".join(e["plain"])) < 4]  # a score, a name on a diagram: nobody says it
     for e in [*t.cues, *t.shown]:
-        if e in labels or any(a <= (e["start"] + e["end"]) / 2 < b for a, b in mute):
+        if e in labels or silent(t, e):
             continue
         part = levels[round(e["start"] / FPS * 50):round(e["end"] / FPS * 50)]
         if part and e["end"] - e["start"] < 6 * FPS and (x := rc.speech_level(part)) > -60:

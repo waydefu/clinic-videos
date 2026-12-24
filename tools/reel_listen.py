@@ -150,7 +150,8 @@ def transcribe(path: Path, out: Path, name: str | None = None, force: bool = Fal
     """Write OUT.csv (captions for an edit file) and OUT.words.json (the start of every word)."""
     table, words = out.with_name(out.name + ".csv"), out.with_name(out.name + ".words.json")
     if table.exists() and not force:
-        raise ReelError(f"{table} exists and may have been corrected by hand; use another name, or --force")
+        raise ReelError(f"{table} exists and may have been corrected by hand, so nothing was transcribed: that file is still "
+                        "the old one. Use another name, or --force to replace it")
     tokens, level = listen(path)
     if not tokens:
         raise ReelError(f"{path}: no speech found")

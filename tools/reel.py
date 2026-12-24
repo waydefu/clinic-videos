@@ -923,7 +923,7 @@ def check_subtitles(r: Report, text: str, cuts: list[float], vdur: float) -> Non
 
 
 # checks that can fail for a reason the film intends, and so can be let through by name
-ALLOWABLE = ["channels", "flashing", "repeated_shots", "short_shots", "silence_at_cuts", "subtitle_style",
+ALLOWABLE = ["channels", "flashing", "reading_time", "repeated_shots", "short_shots", "silence_at_cuts", "subtitle_style",
              "subtitle_timing"]
 
 
@@ -1008,7 +1008,7 @@ def render_and_check(args: argparse.Namespace) -> dict:
         if not made["srt"]:  # no spoken captions were asked for
             r["checks"] = [c for c in r["checks"] if c["check"] != "subtitles"]
         r["made"] = {k: made[k] for k in ("pieces", "pieces_made", "seconds", "sound", "warnings")}
-    own = Report(())
+    own = Report(made["allow"])
     for check in made["advice"]:
         own.add(*check)
     r["checks"] = own.checks + r["checks"]
