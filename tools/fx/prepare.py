@@ -136,7 +136,9 @@ def photo(src: Path, out: Path) -> None:
     a = net.run(None, {net.get_inputs()[0].name: x})[-1].squeeze()
     a = 1 / (1 + np.exp(-a)) if a.min() < -.01 or a.max() > 1.01 else a
     a = cv2.resize(a.astype(np.float32), (im.shape[1], im.shape[0]), interpolation=cv2.INTER_CUBIC)
-    cv2.imwrite(str(out), np.dstack([im, (np.clip((a - .05) / .9, 0, 1) * 255).round().astype(np.uint8)]))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not cv2.imwrite(str(out), np.dstack([im, (np.clip((a - .05) / .9, 0, 1) * 255).round().astype(np.uint8)])):
+        raise SystemExit(f"cannot write {out}")
 
 
 def main() -> int:
