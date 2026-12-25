@@ -81,6 +81,21 @@ class Kit(unittest.TestCase):
         self.assertLess(abs(fx.fill(img, known) - .5).max(), .02)
 
     @unittest.skipUnless(importlib.util.find_spec("onnxruntime"), "needs onnxruntime")
+    def test_a_photo_that_is_cut_out_is_written_or_says_so(self):
+        import cv2
+        import numpy as np
+        import prepare
+        net = mock.Mock()
+        net.get_inputs.return_value = [mock.Mock()]
+        net.run.return_value = [np.full((1, 1, 1024, 1024), .5, np.float32)]
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(prepare.ort, "InferenceSession", return_value=net):
+            src, out = Path(tmp) / "a.png", Path(tmp) / "not/there/yet.png"
+            cv2.imwrite(str(src), np.zeros((40, 30, 3), np.uint8))
+            prepare.photo(src, out)
+            self.assertEqual((40, 30, 4), cv2.imread(str(out), cv2.IMREAD_UNCHANGED).shape)
+            with mock.patch.object(prepare.cv2, "imwrite", return_value=False), self.assertRaisesRegex(SystemExit, "cannot write"):
+                prepare.photo(src, out)
+
     def test_frames_of_two_looks_do_not_land_in_one_folder(self):
         import prepare
         with tempfile.TemporaryDirectory() as d:
