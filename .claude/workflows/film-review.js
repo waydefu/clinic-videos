@@ -5,7 +5,8 @@ export const meta = {
   phases: [{ title: 'Review', detail: 'law and quality; picky viewer', model: 'sonnet' }],
 }
 
-// args: {film, folder, sheets, srt, required: ["what the client asked for", ...], relisten?, use?}
+// args: {film, folder, sheets, srt, required: ["what the client asked for", ...], relisten?, use?, post?}
+// post: absolute path of the text that is published with the film; it is advertising too.
 // folder: absolute path of the `reel study` output. srt: FILM.srt, or FILM.heard.srt when the captions are part of the picture;
 // leave it out only for a film in which nobody speaks. The reviewers never get the plan or the reasons behind it.
 const a = args || {}
@@ -52,7 +53,7 @@ const REVIEWERS = [
 - 業主的每一條要求有沒有做到。
 
 病人同意書不用查，那是診所的事。違反法規、做錯、沒做到業主要求的，must 填 true；其他建議填 false。rule 寫違反哪一條。
-${a.required && a.required.length ? `業主要求：\n${a.required.map(r => `- ${r}`).join('\n')}\n` : ''}${a.relisten ? `重新辨識的結果：${a.relisten}\n` : ''}`,
+${a.required && a.required.length ? `業主要求：\n${a.required.map(r => `- ${r}`).join('\n')}\n` : ''}${a.relisten ? `重新辨識的結果：${a.relisten}\n` : ''}${a.post ? `貼文文案：${a.post}。用 Read 打開，照同樣的法規逐句查，也要和影片說的一樣、有警語；at 填 0，what 寫「貼文：」加原句。\n` : ''}`,
   },
   {
     key: 'viewer',
@@ -68,6 +69,7 @@ const results = await parallel(REVIEWERS.map(r => () =>
 
 const points = [], gaps = []
 if (!a.srt) gaps.push('no srt: nobody compared the words')
+if (!a.post) gaps.push('no post text: nobody checked the words published with the film')
 if (!(a.required && a.required.length)) gaps.push('no "required": nobody checked what the client asked for')
 REVIEWERS.forEach((r, n) => {
   const got = results[n]
