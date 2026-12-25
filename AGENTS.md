@@ -4,7 +4,7 @@ clinic-videos（診所影片）：用程式產生診所衛教與介紹短片，�
 
 ## 從哪裡開始
 - 文件索引：[docs/INDEX.md](docs/INDEX.md)
-- 要做一支片：先看[完整工作流](docs/WORKFLOW.md)，第一輪只看這一份（Claude Code 可用 `/clinic-film cases/案名`）；客戶有自己的完整工作流時改看客戶那一份
+- 使用者說「看倉庫，幫我剪這支」，或只丟來素材（檔案、雲端連結）和業主要求：就是要做一支片。從[工作流](docs/WORKFLOW.md)的「先看哪一份」開始，照著做到交片，不用等使用者解釋流程（Claude Code 可用 `/clinic-film`）
 - 主要程式：`tools/reel.py`（用法 [docs/reel.md](docs/reel.md)，設計 [docs/DESIGN.md](docs/DESIGN.md)）
 - 測試指令：`bash scripts/check-repo.sh && bash tests/check-repo.test.sh && python3 -m unittest discover -s tests`
 
